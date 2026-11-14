@@ -5,10 +5,9 @@ const Student = require('../models/Student');
 const Room = require('../models/Room');
 const db2 = require('../db2');
 const LEVELS = require('../config/levels');
-const { calculateDefaultCutoff, getGenericCutoff, calculateQuizStructure, distributeQuestionsAcrossLevels } = LEVELS;
-const { sanitizeMcqOptions, isGenericPlaceholderOption } = require('../controllers/aiVisionController');
+const { calculateDefaultCutoff, getGenericCutoff, calculateQuizStructure } = LEVELS;
 const { checkDirectAnswerCorrectness } = require('../utils/scoringHelper');
-const { formatTimeMMSS, normalizeSeconds, TOTAL_MAX_SCORE, TOTAL_MAX_TIME_S, LEVEL_MAX_SCORES, clampScore } = require('../utils/dataSanitizer');
+const { formatTimeMMSS, normalizeSeconds, TOTAL_MAX_SCORE, LEVEL_MAX_SCORES, clampScore } = require('../utils/dataSanitizer');
 
 /**
  * Fisher-Yates shuffle for 4 option indices.

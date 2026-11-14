@@ -604,8 +604,6 @@ export default function Quiz() {
         selText = (q.options && q.options[val]) ? String(q.options[val]).trim() : '';
       }
 
-      console.log(`[Submit Payload] Q: "${q.questionText?.slice(0, 35)}..." -> Selected Index: ${selIdx}, Selected Text: "${selText}"`);
-
       return {
         questionId: q._id,
         questionType: 'mcq',

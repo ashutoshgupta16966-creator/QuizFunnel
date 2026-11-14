@@ -68,7 +68,6 @@ export default function EntryForm() {
   const [newPassword, setNewPassword] = useState('');
   const [otpNotice, setOtpNotice] = useState('');
   const [resetError, setResetError] = useState('');
-  const [resetSuccess, setResetSuccess] = useState('');
   const [resetLoading, setResetLoading] = useState(false);
 
   // 30-Second Resend OTP Timer

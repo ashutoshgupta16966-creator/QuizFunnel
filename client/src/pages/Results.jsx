@@ -17,13 +17,6 @@ function formatTimeMMSS(seconds) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-// Cumulative maximum possible questions up to each level
-const CUMULATIVE_MAX = {
-  1: 20,
-  2: 35,
-  3: 45,
-  4: 50,
-};
 
 const HISTORY_STORAGE_KEY = 'quiz_attempts_history';
 

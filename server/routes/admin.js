@@ -70,7 +70,7 @@ router.post('/login', async (req, res) => {
 // All routes below require admin authentication
 router.use(adminAuth);
 
-const { TOTAL_MAX_SCORE, TOTAL_MAX_TIME_S, formatTimeMMSS, clampScore, normalizeSeconds: clampTime } = require('../utils/dataSanitizer');
+const { formatTimeMMSS, clampScore, normalizeSeconds: clampTime } = require('../utils/dataSanitizer');
 
 /**
  * GET /api/admin/students

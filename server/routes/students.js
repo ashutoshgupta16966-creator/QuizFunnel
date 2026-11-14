@@ -1,7 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const Student = require('../models/Student');
-const { formatTimeMMSS, normalizeSeconds, clampScore, TOTAL_MAX_SCORE } = require('../utils/dataSanitizer');
+const { formatTimeMMSS, normalizeSeconds, clampScore } = require('../utils/dataSanitizer');
 const {
   verifyCaptcha,
   checkLockout,

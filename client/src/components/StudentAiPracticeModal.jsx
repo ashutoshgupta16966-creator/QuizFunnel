@@ -203,8 +203,6 @@ export default function StudentAiPracticeModal({
 
   // Bulk AI generation state
   const [isBulkGenerating, setIsBulkGenerating] = useState(false);
-  const [bulkGenIdx, setBulkGenIdx] = useState(null); // index currently being generated
-  const [bulkGenErrors, setBulkGenErrors] = useState({}); // { [qIdx]: errorString }
   const [editingPracticeIdxs, setEditingPracticeIdxs] = useState({});
   const [confirmedPracticeIdxs, setConfirmedPracticeIdxs] = useState({});
 

@@ -15,8 +15,8 @@ const {
   getLockoutKey,
 } = require('../utils/security');
 const LEVELS = require('../config/levels');
-const { calculateQuizStructure, distributeQuestionsAcrossLevels, getGenericCutoff } = LEVELS;
-const { parseQuizDocumentWithGemini, sanitizeMcqOptions, isGenericPlaceholderOption, cleanOptionPrefix } = require('../controllers/aiVisionController');
+const { calculateQuizStructure } = LEVELS;
+const { parseQuizDocumentWithGemini, sanitizeMcqOptions, cleanOptionPrefix } = require('../controllers/aiVisionController');
 const { generateMcqOptionsUnified } = require('../services/aiProvider');
 
 const upload = multer({
