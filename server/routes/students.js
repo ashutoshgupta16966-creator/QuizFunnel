@@ -151,7 +151,7 @@ router.post('/verify-results-auth', async (req, res, next) => {
       });
     }
 
-    let student = await Student.findOne({ mobile });
+    let student = await Student.findOne({ $or: [{ mobile: cleanMobile }, { mobile }] });
     if (!student) {
       const failResult = recordFailedAttempt(lockoutKey, 'RESULTS_AUTH_FAIL', cleanMobile, req.ip);
       if (failResult.locked) {

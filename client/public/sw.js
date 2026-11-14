@@ -1,12 +1,12 @@
 /**
  * Quiz Funnel - PWA Service Worker
  * Strategy:
- * - Network-first with cache fallback for navigation & index.html (guarantees instant deployment updates)
- * - Stale-while-revalidate for static assets (scripts, styles, fonts, images)
+ * - Network-first with cache fallback for navigation, HTML, JS & CSS bundles (guarantees instant deployment updates)
+ * - Stale-while-revalidate for static media assets (icons, SVGs, fonts, images)
  * - Bypass cache completely for all /api/ and websocket connections
  */
 
-const CACHE_NAME = 'quizfunnel-v1.3';
+const CACHE_NAME = 'quizfunnel-v1.4';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -60,8 +60,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Navigation requests (HTML pages): Network-first ensuring fresh updates on deploy
-  if (request.mode === 'navigate' || request.destination === 'document' || url.pathname === '/' || url.pathname === '/index.html') {
+  // 3. Navigation requests (HTML pages) and Code Assets (JS/CSS): Network-first ensuring fresh updates on deploy
+  const isCodeAsset = url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.includes('/assets/');
+  const isNavigation = request.mode === 'navigate' || request.destination === 'document' || url.pathname === '/' || url.pathname === '/index.html';
+
+  if (isNavigation || isCodeAsset) {
     event.respondWith(
       fetch(request)
         .then((networkResponse) => {
@@ -72,16 +75,18 @@ self.addEventListener('fetch', (event) => {
           return networkResponse;
         })
         .catch(async () => {
-          // Fallback to cached index.html when offline
+          // Fallback to cached version when offline
           const cached = await caches.match(request);
           if (cached) return cached;
-          return caches.match('/index.html') || caches.match('/');
+          if (isNavigation) {
+            return caches.match('/index.html') || caches.match('/');
+          }
         })
     );
     return;
   }
 
-  // 4. Static assets (JS, CSS, SVGs, images, fonts): Stale-While-Revalidate
+  // 4. Static media assets (SVGs, PNGs, fonts): Stale-While-Revalidate
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
       const fetchPromise = fetch(request)

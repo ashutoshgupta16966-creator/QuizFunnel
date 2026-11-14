@@ -395,7 +395,6 @@ export default function EntryForm() {
     setSelectedAttemptDetail(null);
     setAuthError('');
     setResetError('');
-    setResetSuccess('');
     setShowHistoryModal(true);
   };
 
@@ -1001,7 +1000,7 @@ export default function EntryForm() {
                     setCaptchaId={setAuthCaptchaId}
                     captchaAnswer={authCaptchaAnswer}
                     setCaptchaAnswer={setAuthCaptchaAnswer}
-                    disabled={loading || authLocked}
+                    disabled={authLoading || authLocked}
                     error={authCaptchaError}
                     refreshTrigger={authCaptchaRefresh}
                     idPrefix="results-auth"
