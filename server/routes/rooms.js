@@ -145,6 +145,13 @@ function handleFileUpload(req, res, next) {
  */
 router.post('/ai/parse', handleFileUpload, async (req, res, next) => {
   try {
+    // ── CAPTCHA check ──
+    const { verifyCaptcha } = require('../utils/security');
+    const captchaResult = verifyCaptcha(req.body.captchaId, req.body.captchaAnswer);
+    if (!captchaResult.ok) {
+      return res.status(400).json({ success: false, captchaFailed: true, error: captchaResult.error });
+    }
+
     const files = req.files;
     if (!files || files.length === 0) {
       return res.status(400).json({

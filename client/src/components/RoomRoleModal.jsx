@@ -6,6 +6,8 @@ import { joinStudentRoomSocket } from '../utils/socket';
 import { BRANCHES, calculateQuizStructure } from '../config';
 import ThemeToggle from './ThemeToggle';
 import GuidanceDrawer, { GUIDES } from './GuidanceDrawer';
+import Captcha from './Captcha';
+import { useLockout } from '../utils/useLockout';
 
 /**
  * Generate a random, readable 6-character room code.
@@ -141,6 +143,20 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const [studentPinResetError, setStudentPinResetError] = useState('');
   const [studentPinResetNotice, setStudentPinResetNotice] = useState('');
   const [studentPinVerifiedOtp, setStudentPinVerifiedOtp] = useState('');
+
+  // ── CAPTCHA & LOCKOUT: student join ──
+  const [joinCaptchaId, setJoinCaptchaId]       = useState('');
+  const [joinCaptchaAnswer, setJoinCaptchaAnswer] = useState('');
+  const [joinCaptchaError, setJoinCaptchaError]   = useState('');
+  const [joinCaptchaRefresh, setJoinCaptchaRefresh] = useState(0);
+  const { isLocked: joinLocked, retryAfter: joinRetryAfter, lockForSeconds: joinLockFor } = useLockout('room_join');
+
+  // ── CAPTCHA & LOCKOUT: My Live Rooms ──
+  const [myRoomsCaptchaId, setMyRoomsCaptchaId]       = useState('');
+  const [myRoomsCaptchaAnswer, setMyRoomsCaptchaAnswer] = useState('');
+  const [myRoomsCaptchaError, setMyRoomsCaptchaError]   = useState('');
+  const [myRoomsCaptchaRefresh, setMyRoomsCaptchaRefresh] = useState(0);
+  const { isLocked: myRoomsLocked, retryAfter: myRoomsRetryAfter, lockForSeconds: myRoomsLockFor } = useLockout('my_rooms');
 
   // ── AI Quiz Generator state ──────────────────────────────────────────────────
   const [aiForm, setAiForm] = useState({

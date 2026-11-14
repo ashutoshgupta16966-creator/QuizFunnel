@@ -26,20 +26,36 @@ function formatTime(seconds) {
 
 // ── Password Gate ─────────────────────────────────────────────────────────────
 function PasswordGate({ onAuth }) {
-  const [pwd, setPwd]   = useState('');
-  const [err, setErr]   = useState('');
+  const [pwd, setPwd]       = useState('');
+  const [err, setErr]       = useState('');
   const [loading, setLoading] = useState(false);
+  const [captchaId, setCaptchaId]       = useState('');
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaError, setCaptchaError]   = useState('');
+  const [captchaRefresh, setCaptchaRefresh] = useState(0);
+  const { isLocked, retryAfter, lockForSeconds } = useLockout('admin_login');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!pwd.trim()) { setErr('Please enter the admin password.'); return; }
     setLoading(true);
+    setErr('');
+    setCaptchaError('');
     try {
-      await getAdminStats(pwd.trim()); // test call
+      await loginAdmin({ username: 'admin', password: pwd.trim(), captchaId, captchaAnswer });
       sessionStorage.setItem('admin_pwd', pwd.trim());
       onAuth(pwd.trim());
-    } catch {
-      setErr('Incorrect password. Please try again.');
+    } catch (ex) {
+      if (ex.response?.status === 429) {
+        lockForSeconds(ex.response.data.retryAfter || 15);
+        setCaptchaRefresh(r => r + 1);
+      } else if (ex.response?.data?.captchaFailed) {
+        setCaptchaError(ex.response.data.error || 'Captcha incorrect. Please try again.');
+        setCaptchaRefresh(r => r + 1);
+      } else {
+        setErr(ex.response?.data?.error || 'Incorrect password. Please try again.');
+        setCaptchaRefresh(r => r + 1);
+      }
     } finally {
       setLoading(false);
     }
@@ -48,25 +64,44 @@ function PasswordGate({ onAuth }) {
   return (
     <div className="admin-gate">
       <div className="admin-gate-card">
-        <div className="entry-logo" style={{ margin: '0 auto 1.5rem' }} aria-hidden>🔐</div>
-        <h1 style={{ fontSize: '1.5rem', fontWeight: 800, marginBottom: '0.5rem' }}>Admin Dashboard</h1>
-        <p style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem', marginBottom: '2rem' }}>
-          Enter the admin password to continue.
-        </p>
-        <form onSubmit={handleSubmit}>
+        <h2 className="admin-gate-title">🔐 Admin Access</h2>
+        <p className="admin-gate-subtitle">Enter the admin password to continue.</p>
+        <form onSubmit={handleSubmit} className="admin-gate-form">
+          {isLocked && (
+            <div className="lockout-countdown-banner">
+              <span className="lockout-icon">🔒</span>
+              Too many attempts. Try again in {retryAfter}s
+            </div>
+          )}
           <div className="form-group">
+            <label className="form-label">Admin Password</label>
             <input
               type="password"
               className="form-input"
-              placeholder="Admin password"
               value={pwd}
-              onChange={(e) => { setPwd(e.target.value); setErr(''); }}
+              onChange={e => { setPwd(e.target.value); setErr(''); }}
+              placeholder="Enter admin password"
+              disabled={loading || isLocked}
               autoFocus
             />
-            {err && <p className="form-error">{err}</p>}
           </div>
-          <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={loading}>
-            {loading ? 'Checking…' : 'Enter Dashboard →'}
+          <Captcha
+            captchaId={captchaId}
+            setCaptchaId={setCaptchaId}
+            captchaAnswer={captchaAnswer}
+            setCaptchaAnswer={setCaptchaAnswer}
+            disabled={loading || isLocked}
+            error={captchaError}
+            refreshTrigger={captchaRefresh}
+            idPrefix="admin"
+          />
+          {err && <p className="form-error">{err}</p>}
+          <button
+            type="submit"
+            className="btn btn-primary w-full"
+            disabled={loading || isLocked}
+          >
+            {loading ? 'Verifying…' : 'Access Admin Panel'}
           </button>
         </form>
       </div>
@@ -108,11 +143,25 @@ export default function Admin() {
   const [loading, setLoading]   = useState(false);
   const [error, setError]       = useState('');
   const [showQrModal, setShowQrModal] = useState(false);
+  const [securityLog, setSecurityLog]     = useState([]);
+  const [secLogLoading, setSecLogLoading] = useState(false);
 
   // Filters for student list
   const [search, setSearch]     = useState('');
   const [filterBranch, setFilterBranch] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+
+  const fetchSecurityLog = useCallback(async (pwd) => {
+    try {
+      setSecLogLoading(true);
+      const res = await getDb2SecurityLog(pwd);
+      setSecurityLog(res.data?.data || []);
+    } catch (_) {
+      // Db2 may not be enabled — ignore silently
+    } finally {
+      setSecLogLoading(false);
+    }
+  }, []);
 
   const load = useCallback(async (pwd) => {
     setLoading(true);
@@ -138,8 +187,11 @@ export default function Admin() {
   }, [search, filterBranch, filterStatus]);
 
   useEffect(() => {
-    if (authed && password) load(password);
-  }, [authed, password, load]);
+    if (authed && password) {
+      load(password);
+      fetchSecurityLog(password);
+    }
+  }, [authed, password, load, fetchSecurityLog]);
 
   const handleAuth = (pwd) => {
     setPassword(pwd);
@@ -308,6 +360,42 @@ export default function Admin() {
             </div>
           ))}
         </div>
+      )}
+
+      {/* ── Db2 Security Log ── */}
+      {(secLogLoading || securityLog.length > 0) && (
+        <section className="db2-security-panel">
+          <h3 className="section-title">🛡️ Security Log <span className="badge badge-info">Db2</span></h3>
+          {secLogLoading && <p className="text-muted">Loading security log…</p>}
+          {!secLogLoading && securityLog.length > 0 && (
+            <div className="table-wrapper">
+              <table className="db2-security-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Event</th>
+                    <th>Mobile / User</th>
+                    <th>IP</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {securityLog.map((row, i) => (
+                    <tr key={i}>
+                      <td>{new Date(row.CREATED_AT).toLocaleString()}</td>
+                      <td>
+                        <span className={row.EVENT_TYPE?.includes('LOCK') ? 'db2-badge-lock' : 'db2-badge-fail'}>
+                          {row.EVENT_TYPE}
+                        </span>
+                      </td>
+                      <td>{row.MOBILE_OR_USERNAME}</td>
+                      <td>{row.IP}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

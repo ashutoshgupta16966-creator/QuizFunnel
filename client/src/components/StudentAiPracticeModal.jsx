@@ -1118,6 +1118,16 @@ export default function StudentAiPracticeModal({
               </div>
             ) : (
               <div className="ai-actions-row" style={{ marginTop: '1.25rem' }}>
+                <Captcha
+                  captchaId={practiceCaptchaId}
+                  setCaptchaId={setPracticeCaptchaId}
+                  captchaAnswer={practiceCaptchaAnswer}
+                  setCaptchaAnswer={setPracticeCaptchaAnswer}
+                  disabled={isParsing}
+                  error={practiceCaptchaError}
+                  refreshTrigger={practiceCaptchaRefresh}
+                  idPrefix="practice"
+                />
                 <button
                   type="button"
                   className="btn btn-secondary"
