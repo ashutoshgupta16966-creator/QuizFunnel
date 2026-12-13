@@ -10,6 +10,8 @@ const {
   checkOtpRateLimit,
   recordOtpRequest,
   getLockoutKey,
+  issueFlowToken,
+  verifyAndConsumeFlowToken,
 } = require('../utils/security');
 
 // In-memory store for SMS OTPs: mobile -> { otp, expiresAt }
@@ -25,15 +27,24 @@ const otpStore = new Map();
  */
 router.post('/register', async (req, res, next) => {
   try {
-    const { name, mobile, branch, password, confirmDuplicate, captchaId, captchaAnswer } = req.body;
+    const { name, mobile, branch, password, confirmDuplicate, captchaId, captchaAnswer, duplicateConfirmToken } = req.body;
 
-    const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
-    if (!captchaResult.ok) {
-      return res.status(400).json({
-        success: false,
-        captchaFailed: true,
-        error: captchaResult.error,
-      });
+    const cleanRegMobile = String(mobile || '').trim();
+    const isValidDupToken = Boolean(
+      confirmDuplicate &&
+      duplicateConfirmToken &&
+      verifyAndConsumeFlowToken(duplicateConfirmToken, 'dup_register', cleanRegMobile)
+    );
+
+    if (!isValidDupToken) {
+      const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
+      if (!captchaResult.ok) {
+        return res.status(400).json({
+          success: false,
+          captchaFailed: true,
+          error: captchaResult.error,
+        });
+      }
     }
 
     if (!name || !mobile || !branch || !password) {
@@ -69,6 +80,7 @@ router.post('/register', async (req, res, next) => {
       return res.status(409).json({
         success: false,
         requiresConfirmation: true,
+        duplicateConfirmToken: issueFlowToken('dup_register', mobile.trim()),
         error: 'You have already attempted this quiz using this mobile number. Would you like to re-attempt?',
       });
     }
@@ -121,7 +133,7 @@ router.post('/register', async (req, res, next) => {
  */
 router.post('/verify-results-auth', async (req, res, next) => {
   try {
-    const { mobile, password, captchaId, captchaAnswer } = req.body;
+    const { mobile, password, captchaId, captchaAnswer, autoAuthToken } = req.body;
 
     if (!mobile || !password) {
       return res.status(400).json({
@@ -142,13 +154,20 @@ router.post('/verify-results-auth', async (req, res, next) => {
       });
     }
 
-    const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
-    if (!captchaResult.ok) {
-      return res.status(400).json({
-        success: false,
-        captchaFailed: true,
-        error: captchaResult.error,
-      });
+    const hasValidAutoAuth = Boolean(
+      autoAuthToken &&
+      verifyAndConsumeFlowToken(autoAuthToken, 'results_after_otp', cleanMobile)
+    );
+
+    if (!hasValidAutoAuth) {
+      const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
+      if (!captchaResult.ok) {
+        return res.status(400).json({
+          success: false,
+          captchaFailed: true,
+          error: captchaResult.error,
+        });
+      }
     }
 
     let student = await Student.findOne({ $or: [{ mobile: cleanMobile }, { mobile }] });
@@ -459,7 +478,8 @@ router.post('/reset-password-otp', async (req, res, next) => {
       });
     }
 
-    const record = otpStore.get(mobile);
+    const cleanMobile = String(mobile || '').trim().replace(/\D/g, '').slice(-10);
+    const record = otpStore.get(mobile) || otpStore.get(cleanMobile);
     if (!record || record.otp !== otp.trim()) {
       return res.status(400).json({
         success: false,
@@ -467,7 +487,7 @@ router.post('/reset-password-otp', async (req, res, next) => {
       });
     }
 
-    const student = await Student.findOne({ mobile });
+    const student = await Student.findOne({ $or: [{ mobile: cleanMobile }, { mobile }] });
     if (!student) {
       return res.status(404).json({
         success: false,
@@ -479,9 +499,11 @@ router.post('/reset-password-otp', async (req, res, next) => {
     await student.save();
 
     otpStore.delete(mobile);
+    otpStore.delete(cleanMobile);
 
     res.json({
       success: true,
+      autoAuthToken: issueFlowToken('results_after_otp', cleanMobile),
       message: 'Password updated successfully! Logging you in...',
     });
   } catch (err) {

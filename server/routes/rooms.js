@@ -13,6 +13,9 @@ const {
   checkOtpRateLimit,
   recordOtpRequest,
   getLockoutKey,
+  issueFlowToken,
+  verifyAndConsumeFlowToken,
+  revokeFlowToken,
 } = require('../utils/security');
 const LEVELS = require('../config/levels');
 const { calculateQuizStructure } = LEVELS;
@@ -105,6 +108,7 @@ router.post('/create', async (req, res, next) => {
         progressionMode: room.progressionMode,
         maxLevel: room.maxLevel || 4,
         customTimeSeconds: room.customTimeSeconds,
+        hostNavToken: cleanPhone ? issueFlowToken('my_rooms_host_nav', cleanPhone, 30 * 60 * 1000, true) : undefined,
         createdAt: room.createdAt,
       },
     });
@@ -146,7 +150,6 @@ function handleFileUpload(req, res, next) {
 router.post('/ai/parse', handleFileUpload, async (req, res, next) => {
   try {
     // ── CAPTCHA check ──
-    const { verifyCaptcha } = require('../utils/security');
     const captchaResult = verifyCaptcha(req.body.captchaId, req.body.captchaAnswer);
     if (!captchaResult.ok) {
       return res.status(400).json({ success: false, captchaFailed: true, error: captchaResult.error });
@@ -384,6 +387,7 @@ router.post('/create-ai', async (req, res, next) => {
         maxLevel: room.maxLevel || calculatedMaxLevel,
         customTimeSeconds: room.customTimeSeconds,
         questionCount: inserted.length,
+        hostNavToken: cleanPhone ? issueFlowToken('my_rooms_host_nav', cleanPhone, 30 * 60 * 1000, true) : undefined,
         createdAt: room.createdAt,
       },
     });
@@ -465,7 +469,7 @@ router.post('/verify', async (req, res, next) => {
  */
 router.post('/join', async (req, res, next) => {
   try {
-    const { roomCode, roomPassword, name, mobile, branch, password, captchaId, captchaAnswer } = req.body;
+    const { roomCode, roomPassword, name, mobile, branch, password, captchaId, captchaAnswer, reattemptToken } = req.body;
 
     if (!roomCode?.trim() || !roomPassword?.trim()) {
       return res.status(400).json({ success: false, error: 'Room Code and Room Password are required.' });
@@ -490,16 +494,23 @@ router.post('/join', async (req, res, next) => {
       });
     }
 
-    const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
-    if (!captchaResult.ok) {
-      return res.status(400).json({
-        success: false,
-        captchaFailed: true,
-        error: captchaResult.error,
-      });
+    const normalizedCode = roomCode.trim().toUpperCase();
+    const isValidReattemptToken = Boolean(
+      reattemptToken &&
+      verifyAndConsumeFlowToken(reattemptToken, 'room_reattempt_start', `${normalizedCode}:${cleanMobile}`)
+    );
+
+    if (!isValidReattemptToken) {
+      const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
+      if (!captchaResult.ok) {
+        return res.status(400).json({
+          success: false,
+          captchaFailed: true,
+          error: captchaResult.error,
+        });
+      }
     }
 
-    const normalizedCode = roomCode.trim().toUpperCase();
     const room = await Room.findOne({ roomCode: normalizedCode });
 
     if (!room || room.status !== 'active') {
@@ -587,6 +598,7 @@ router.post('/join', async (req, res, next) => {
           success: true,
           status: 'PENDING_HOST_APPROVAL',
           pendingApproval: true,
+          reattemptToken: issueFlowToken('room_reattempt_start', `${normalizedCode}:${cleanMobile}`, 15 * 60 * 1000, true),
           roomCode: room.roomCode,
           mobile: cleanMobile,
           name: name.trim(),
@@ -599,6 +611,9 @@ router.post('/join', async (req, res, next) => {
         { roomCode: normalizedCode, 'reattemptRequests.mobile': cleanMobile },
         { $set: { 'reattemptRequests.$.status': 'consumed' } }
       );
+      if (reattemptToken) {
+        revokeFlowToken(reattemptToken);
+      }
     }
 
     // Define isReattemptStudent before any student record updates to avoid temporal dead zone
@@ -791,6 +806,7 @@ router.post('/admin/rejoin', async (req, res, next) => {
         participants: enrichedParticipants,
         participantCount: enrichedParticipants.length,
         roomPassword: room.roomPassword,
+        hostNavToken: cleanPhone ? issueFlowToken('my_rooms_host_nav', cleanPhone, 30 * 60 * 1000, true) : undefined,
         createdAt: room.createdAt,
       },
     });
@@ -807,7 +823,7 @@ router.post('/admin/rejoin', async (req, res, next) => {
  */
 const handleMyRoomsAccess = async (req, res, next) => {
   try {
-    const { adminPhone, adminPIN, captchaId, captchaAnswer } = { ...req.query, ...req.body };
+    const { adminPhone, adminPIN, captchaId, captchaAnswer, otpToken, hostNavToken } = { ...req.query, ...req.body };
 
     const cleanPhone = adminPhone ? adminPhone.trim().replace(/\D/g, '').slice(-10) : '';
     const myRoomsLockoutKey = getLockoutKey(cleanPhone, req);
@@ -821,13 +837,20 @@ const handleMyRoomsAccess = async (req, res, next) => {
       });
     }
 
-    const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
-    if (!captchaResult.ok) {
-      return res.status(400).json({
-        success: false,
-        captchaFailed: true,
-        error: captchaResult.error,
-      });
+    const hasValidContinuation = Boolean(
+      (otpToken && verifyAndConsumeFlowToken(otpToken, 'my_rooms_after_otp', cleanPhone)) ||
+      (hostNavToken && verifyAndConsumeFlowToken(hostNavToken, 'my_rooms_host_nav', cleanPhone))
+    );
+
+    if (!hasValidContinuation) {
+      const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
+      if (!captchaResult.ok) {
+        return res.status(400).json({
+          success: false,
+          captchaFailed: true,
+          error: captchaResult.error,
+        });
+      }
     }
 
     if (!adminPhone?.trim()) {
@@ -928,6 +951,7 @@ const handleMyRoomsAccess = async (req, res, next) => {
         adminPhone: cleanPhone,
         totalRooms: roomList.length,
         rooms: roomList,
+        hostNavToken: cleanPhone ? issueFlowToken('my_rooms_host_nav', cleanPhone, 30 * 60 * 1000, true) : undefined,
       },
     });
   } catch (err) {
@@ -1066,6 +1090,7 @@ router.post('/admin/reset-pin', async (req, res, next) => {
 
     res.json({
       success: true,
+      otpToken: issueFlowToken('my_rooms_after_otp', cleanPhone),
       message: 'Host PIN / Room Password updated successfully.',
       modifiedCount: updateResult.modifiedCount,
     });
@@ -1796,6 +1821,8 @@ router.get('/:roomCode', async (req, res, next) => {
 
     const enrichedParticipants = await enrichParticipantsWithLevels(room.participants || [], normalizedCode);
 
+    const cleanAdminPhone = room.adminPhone ? String(room.adminPhone).replace(/\D/g, '').slice(-10) : '';
+
     res.json({
       success: true,
       data: {
@@ -1812,6 +1839,9 @@ router.get('/:roomCode', async (req, res, next) => {
         subject: room.subject || '',
         unit: room.unit || '',
         roomPassword: isAuthorizedAdmin ? room.roomPassword : undefined,
+        hostNavToken: isAuthorizedAdmin && cleanAdminPhone
+          ? issueFlowToken('my_rooms_host_nav', cleanAdminPhone, 30 * 60 * 1000, true)
+          : undefined,
         createdAt: room.createdAt,
       },
     });

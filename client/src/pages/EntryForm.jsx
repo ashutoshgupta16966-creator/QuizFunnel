@@ -94,14 +94,15 @@ export default function EntryForm() {
   const [regCaptchaAnswer, setRegCaptchaAnswer] = useState('');
   const [regCaptchaError, setRegCaptchaError] = useState('');
   const [regCaptchaRefresh, setRegCaptchaRefresh] = useState(0);
-  const { isLocked: regLocked, retryAfter: regRetryAfter, lockForSeconds: regLockFor } = useLockout('home_register');
+  const [duplicateConfirmToken, setDuplicateConfirmToken] = useState('');
+  const { isLocked: regLocked, retryAfter: regRetryAfter, lockForSeconds: regLockFor, clearLockout: regClearLock } = useLockout('home_register');
 
   // --- CAPTCHA & LOCKOUT: My Results auth form ---
   const [authCaptchaId, setAuthCaptchaId] = useState('');
   const [authCaptchaAnswer, setAuthCaptchaAnswer] = useState('');
   const [authCaptchaError, setAuthCaptchaError] = useState('');
   const [authCaptchaRefresh, setAuthCaptchaRefresh] = useState(0);
-  const { isLocked: authLocked, retryAfter: authRetryAfter, lockForSeconds: authLockFor } = useLockout('results_auth');
+  const { isLocked: authLocked, retryAfter: authRetryAfter, lockForSeconds: authLockFor, clearLockout: authClearLock } = useLockout('results_auth');
 
   // Navigation state ref for hardware & gesture back button handling
   const navigationStateRef = useRef({
@@ -340,6 +341,7 @@ export default function EntryForm() {
     }
     setLoading(true);
     setServerError('');
+    setRegCaptchaError('');
     try {
       if (clearRoomSession) clearRoomSession();
       const res = await registerStudent({
@@ -350,26 +352,32 @@ export default function EntryForm() {
         confirmDuplicate: isConfirmed,
         captchaId:        regCaptchaId,
         captchaAnswer:    regCaptchaAnswer,
+        ...(isConfirmed && duplicateConfirmToken ? { duplicateConfirmToken } : {}),
       });
+      regClearLock();
+      setDuplicateConfirmToken('');
       const student = res.data.data;
       saveStudent(student);
       setShowDuplicateModal(false);
       navigate(`/quiz/${student.currentLevel || 1}`);
     } catch (err) {
       if (!isConfirmed && (err.response?.status === 409 || err.response?.data?.requiresConfirmation)) {
+        setDuplicateConfirmToken(err.response?.data?.duplicateConfirmToken || '');
         setShowDuplicateModal(true);
       } else {
         setShowDuplicateModal(false);
-        setServerError(err.response?.data?.error || 'Something went wrong. Please try again.');
-      }
-      if (err.response?.status === 429) {
-        regLockFor(err.response.data.retryAfter || 15);
-      }
-      if (err.response?.data?.captchaFailed) {
-        setRegCaptchaError(err.response.data.error);
-        setRegCaptchaRefresh(p => p + 1);
-      } else {
-        setRegCaptchaRefresh(p => p + 1);
+        setDuplicateConfirmToken('');
+        if (err.response?.status === 429) {
+          regLockFor(err.response.data.retryAfter || 15);
+          setServerError(err.response.data.error || 'Too many attempts. Please wait.');
+          setRegCaptchaRefresh(p => p + 1);
+        } else if (err.response?.data?.captchaFailed) {
+          setRegCaptchaError(err.response.data.error);
+          setRegCaptchaRefresh(p => p + 1);
+        } else {
+          setServerError(err.response?.data?.error || 'Something went wrong. Please try again.');
+          setRegCaptchaRefresh(p => p + 1);
+        }
       }
     } finally {
       setLoading(false);
@@ -394,6 +402,7 @@ export default function EntryForm() {
     setAuthForm({ mobile: form.mobile || '', password: '' });
     setSelectedAttemptDetail(null);
     setAuthError('');
+    setAuthCaptchaError('');
     setResetError('');
     setShowHistoryModal(true);
   };
@@ -412,6 +421,7 @@ export default function EntryForm() {
 
     setAuthLoading(true);
     setAuthError('');
+    setAuthCaptchaError('');
     try {
       const res = await verifyResultsAuth({
         mobile: authForm.mobile.trim(),
@@ -419,6 +429,7 @@ export default function EntryForm() {
         captchaId: authCaptchaId,
         captchaAnswer: authCaptchaAnswer,
       });
+      authClearLock();
       const studentData = res.data.data;
       setAuthedStudentData(studentData);
 
@@ -517,14 +528,15 @@ export default function EntryForm() {
       setAttemptsList(finalizedList);
       setModalMode('dashboard');
     } catch (err) {
-      setAuthError(err.response?.data?.error || 'Invalid Mobile Number or Password/PIN.');
       if (err.response?.status === 429) {
         authLockFor(err.response.data.retryAfter || 15);
-      }
-      if (err.response?.data?.captchaFailed) {
+        setAuthError(err.response.data.error || 'Too many attempts. Please wait.');
+        setAuthCaptchaRefresh(p => p + 1);
+      } else if (err.response?.data?.captchaFailed) {
         setAuthCaptchaError(err.response.data.error);
         setAuthCaptchaRefresh(p => p + 1);
       } else {
+        setAuthError(err.response?.data?.error || 'Invalid Mobile Number or Password/PIN.');
         setAuthCaptchaRefresh(p => p + 1);
       }
     } finally {
@@ -590,7 +602,7 @@ export default function EntryForm() {
     setResetLoading(true);
     setResetError('');
     try {
-      await resetPasswordWithOtp({
+      const resetRes = await resetPasswordWithOtp({
         mobile: resetMobile.trim(),
         otp: otpCode.trim(),
         newPassword: newPassword.trim(),
@@ -599,6 +611,7 @@ export default function EntryForm() {
       const res = await verifyResultsAuth({
         mobile: resetMobile.trim(),
         password: newPassword.trim(),
+        autoAuthToken: resetRes.data?.autoAuthToken,
       });
       const studentData = res.data.data;
       setAuthedStudentData(studentData);
@@ -758,7 +771,11 @@ export default function EntryForm() {
       <DuplicateConfirmModal
         isOpen={showDuplicateModal}
         onConfirm={handleConfirmDuplicateAttempt}
-        onCancel={() => setShowDuplicateModal(false)}
+        onCancel={() => {
+          setShowDuplicateModal(false);
+          setDuplicateConfirmToken('');
+          setRegCaptchaRefresh(p => p + 1);
+        }}
       />
       <ExitConfirmModal
         isOpen={showHomeExitModal}
@@ -878,6 +895,7 @@ export default function EntryForm() {
             setCaptchaAnswer={setRegCaptchaAnswer}
             disabled={loading || regLocked}
             error={regCaptchaError}
+            onClearError={() => setRegCaptchaError('')}
             refreshTrigger={regCaptchaRefresh}
             idPrefix="register"
           />
@@ -972,6 +990,7 @@ export default function EntryForm() {
                       placeholder="10-digit mobile number"
                       value={authForm.mobile}
                       onChange={(e) => setAuthForm({ ...authForm, mobile: e.target.value })}
+                      disabled={authLoading || authLocked}
                       maxLength={10}
                     />
                   </div>
@@ -984,6 +1003,7 @@ export default function EntryForm() {
                       placeholder="Enter your secret Password or PIN"
                       value={authForm.password}
                       onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                      disabled={authLoading || authLocked}
                     />
                   </div>
 
@@ -1002,6 +1022,7 @@ export default function EntryForm() {
                     setCaptchaAnswer={setAuthCaptchaAnswer}
                     disabled={authLoading || authLocked}
                     error={authCaptchaError}
+                    onClearError={() => setAuthCaptchaError('')}
                     refreshTrigger={authCaptchaRefresh}
                     idPrefix="results-auth"
                   />

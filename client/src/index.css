@@ -8909,9 +8909,13 @@ body.light-mode .guidance-drawer-backdrop { background: rgba(15, 23, 42, 0.5); }
   margin-bottom: 0.5rem;
 }
 
-.captcha-svg-container {
+.captcha-svg-container,
+[data-theme="dark"] .captcha-svg-container,
+[data-theme="light"] .captcha-svg-container {
   flex: 1;
   background: #ffffff;
+  background-color: #ffffff;
+  color: #0f172a;
   border: 2px solid var(--border);
   border-radius: var(--r-md);
   padding: 2px 8px;
@@ -8981,7 +8985,7 @@ body.light-mode .guidance-drawer-backdrop { background: rgba(15, 23, 42, 0.5); }
 .captcha-input {
   letter-spacing: 0.15em;
   font-weight: 600;
-  text-transform: uppercase;
+  text-transform: none;
 }
 
 /* ── Live Lockout Banner ─────────────────────────────────────────────── */

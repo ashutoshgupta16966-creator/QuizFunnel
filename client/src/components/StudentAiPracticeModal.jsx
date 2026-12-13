@@ -286,6 +286,7 @@ export default function StudentAiPracticeModal({
         return [];
       });
       setUploadError('');
+      setPracticeCaptchaError('');
     }
   }, [isOpen, reattemptData, homeFormData]);
 
@@ -457,6 +458,7 @@ export default function StudentAiPracticeModal({
       hasSubmittedPractice.current = false;
       handleClearFiles();
       setUploadError('');
+      setPracticeCaptchaError('');
     } catch (err) {
       console.error('[StudentAiPracticeModal] resetToFreshPractice error:', err);
     }
@@ -480,6 +482,7 @@ export default function StudentAiPracticeModal({
     }
 
     setUploadError('');
+    setPracticeCaptchaError('');
     setIsParsing(true);
     setParseProgressMsg('Initializing AI Processing Pipeline…');
 
@@ -1117,33 +1120,38 @@ export default function StudentAiPracticeModal({
                 </p>
               </div>
             ) : (
-              <div className="ai-actions-row" style={{ marginTop: '1.25rem' }}>
-                <Captcha
-                  captchaId={practiceCaptchaId}
-                  setCaptchaId={setPracticeCaptchaId}
-                  captchaAnswer={practiceCaptchaAnswer}
-                  setCaptchaAnswer={setPracticeCaptchaAnswer}
-                  disabled={isParsing}
-                  error={practiceCaptchaError}
-                  refreshTrigger={practiceCaptchaRefresh}
-                  idPrefix="practice"
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={handleCloseModal}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary ai-parse-submit-btn"
-                  onClick={handleStartExtraction}
-                  disabled={files.length === 0}
-                >
-                  ✨ Extract Questions
-                </button>
-              </div>
+              <>
+                <div style={{ marginTop: '1.25rem' }}>
+                  <Captcha
+                    captchaId={practiceCaptchaId}
+                    setCaptchaId={setPracticeCaptchaId}
+                    captchaAnswer={practiceCaptchaAnswer}
+                    setCaptchaAnswer={setPracticeCaptchaAnswer}
+                    disabled={isParsing}
+                    error={practiceCaptchaError}
+                    onClearError={() => setPracticeCaptchaError('')}
+                    refreshTrigger={practiceCaptchaRefresh}
+                    idPrefix="practice"
+                  />
+                </div>
+                <div className="ai-actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={handleCloseModal}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary ai-parse-submit-btn"
+                    onClick={handleStartExtraction}
+                    disabled={files.length === 0}
+                  >
+                    ✨ Extract Questions
+                  </button>
+                </div>
+              </>
             )}
           </div>
         )}

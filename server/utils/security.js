@@ -19,6 +19,22 @@ const lockoutStore = new Map();
 // OTP Rate limit store: mobile -> [timestamp1, timestamp2, ...]
 const otpRateStore = new Map();
 
+// Short-lived continuation flow tokens (issued only after passing prior gate)
+const flowTokenStore = new Map();
+
+const VIVID_CAPTCHA_COLORS = [
+  '#2563eb', // Blue
+  '#dc2626', // Red
+  '#047857', // Emerald
+  '#7c3aed', // Violet
+  '#d97706', // Amber
+  '#be185d', // Pink
+  '#0e7490', // Teal
+  '#4338ca', // Indigo
+  '#c2410c', // Deep Orange
+  '#15803d', // Green
+];
+
 // ── Cleanup Interval (every 60s) ────────────────────────────────────────────
 const cleanupInterval = setInterval(() => {
   const now = Date.now();
@@ -46,6 +62,13 @@ const cleanupInterval = setInterval(() => {
       otpRateStore.set(mobile, valid);
     }
   }
+
+  // 4. Clean expired flow continuation tokens
+  for (const [token, entry] of flowTokenStore.entries()) {
+    if (!entry || now > entry.expiresAt) {
+      flowTokenStore.delete(token);
+    }
+  }
 }, 60 * 1000);
 
 if (cleanupInterval.unref) {
@@ -60,6 +83,7 @@ function isCaptchaEnabled() {
 
 /**
  * Generate a 5-character CAPTCHA avoiding confusing characters (0/O, 1/l/I).
+ * White background, vivid colorful characters, NO zigzag/strike-through noise lines.
  * Stores answer in memory, expires in 2 minutes.
  * Returns { captchaId, svg }.
  */
@@ -67,13 +91,25 @@ function generateCaptcha() {
   const captcha = svgCaptcha.create({
     size: 5,
     ignoreChars: '0oO1lI',
-    noise: 2,
+    noise: 0,
     color: true,
     background: '#ffffff',
-    width: 150,
+    width: 155,
     height: 48,
     fontSize: 44,
   });
+
+  // Ensure every character glyph uses a crisp, high-contrast vivid color on white background
+  // and strip any stray non-filled noise paths if ever present.
+  const shuffledColors = [...VIVID_CAPTCHA_COLORS].sort(() => Math.random() - 0.5);
+  let colorIndex = 0;
+  const cleanSvg = String(captcha.data || '')
+    .replace(/<path\b[^>]*fill="none"[^>]*\/?>/gi, '')
+    .replace(/<path\s+fill="[^"]*"/gi, () => {
+      const color = shuffledColors[colorIndex % shuffledColors.length];
+      colorIndex++;
+      return `<path fill="${color}"`;
+    });
 
   const captchaId = crypto.randomUUID
     ? crypto.randomUUID()
@@ -88,14 +124,14 @@ function generateCaptcha() {
 
   return {
     captchaId,
-    svg: captcha.data,
+    svg: cleanSvg,
   };
 }
 
 /**
  * Verify CAPTCHA answer.
  * Single use: deletes answer on first check (right or wrong).
- * Compares case-insensitive.
+ * Compares strictly case-sensitive.
  * Returns { ok: boolean, error?: string }.
  */
 function verifyCaptcha(captchaId, captchaAnswer) {
@@ -122,17 +158,63 @@ function verifyCaptcha(captchaId, captchaAnswer) {
     };
   }
 
-  const expected = String(record.answer || '').trim().toLowerCase();
-  const actual = String(captchaAnswer || '').trim().toLowerCase();
+  const expected = String(record.answer || '').trim();
+  const actual = String(captchaAnswer || '').trim();
 
   if (expected !== actual) {
     return {
       ok: false,
-      error: 'Incorrect CAPTCHA answer. Please try again.',
+      error: 'Incorrect CAPTCHA answer (case-sensitive). Please try again.',
     };
   }
 
   return { ok: true };
+}
+
+/**
+ * Issue a short-lived flow continuation token after completing a prior gate.
+ */
+function issueFlowToken(purpose, subject, ttlMs = 5 * 60 * 1000, reusable = false) {
+  const token = crypto.randomUUID
+    ? crypto.randomUUID()
+    : 'flw_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
+
+  flowTokenStore.set(token, {
+    purpose: String(purpose || ''),
+    subject: String(subject || '').trim(),
+    reusable: Boolean(reusable),
+    expiresAt: Date.now() + ttlMs,
+  });
+
+  return token;
+}
+
+/**
+ * Verify (and consume if single-use) a flow continuation token.
+ */
+function verifyAndConsumeFlowToken(token, purpose, subject) {
+  if (!token || typeof token !== 'string') return false;
+  const entry = flowTokenStore.get(token);
+  if (!entry || Date.now() > entry.expiresAt) {
+    flowTokenStore.delete(token);
+    return false;
+  }
+
+  const matches =
+    entry.purpose === String(purpose || '') &&
+    entry.subject === String(subject || '').trim();
+
+  if (!entry.reusable || !matches) {
+    if (!entry.reusable) {
+      flowTokenStore.delete(token);
+    }
+  }
+
+  return matches;
+}
+
+function revokeFlowToken(token) {
+  if (token) flowTokenStore.delete(token);
 }
 
 // ── Client IP & Lockout Key Extraction ──────────────────────────────────────
@@ -291,5 +373,8 @@ module.exports = {
   checkOtpRateLimit,
   recordOtpRequest,
   logSecurityEventToDb2,
+  issueFlowToken,
+  verifyAndConsumeFlowToken,
+  revokeFlowToken,
 };
 

@@ -13,6 +13,7 @@ export default function Captcha({
   setCaptchaAnswer,
   disabled = false,
   error = '',
+  onClearError,
   refreshTrigger = 0,
   idPrefix = 'form',
 }) {
@@ -50,16 +51,19 @@ export default function Captcha({
         <div
           className="captcha-svg-container"
           dangerouslySetInnerHTML={{
-            __html: svg || '<span className="captcha-loading-text">Loading CAPTCHA…</span>',
+            __html: svg || '<span class="captcha-loading-text">Loading CAPTCHA…</span>',
           }}
-          title="Security CAPTCHA"
+          title="Security CAPTCHA (case-sensitive)"
           aria-label="Security CAPTCHA image"
         />
 
         <button
           type="button"
           className="captcha-refresh-btn"
-          onClick={fetchCaptcha}
+          onClick={() => {
+            onClearError?.();
+            fetchCaptcha();
+          }}
           disabled={disabled || loading}
           title="Refresh CAPTCHA"
           aria-label="Get new CAPTCHA"
@@ -75,15 +79,18 @@ export default function Captcha({
           id={`${idPrefix}-captcha-input`}
           type="text"
           className={`form-input captcha-input ${error ? 'form-input-error' : ''}`}
-          placeholder="Enter 5 characters above"
+          placeholder="Enter 5 characters (case-sensitive)"
           value={captchaAnswer}
-          onChange={(e) => setCaptchaAnswer(e.target.value)}
+          onChange={(e) => {
+            setCaptchaAnswer(e.target.value);
+            onClearError?.();
+          }}
           maxLength={6}
           disabled={disabled}
           autoComplete="off"
           autoCapitalize="none"
           autoCorrect="off"
-          spellCheck="false"
+          spellCheck={false}
         />
       </div>
 

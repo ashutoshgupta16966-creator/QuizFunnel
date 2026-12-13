@@ -149,14 +149,20 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const [joinCaptchaAnswer, setJoinCaptchaAnswer] = useState('');
   const [joinCaptchaError, setJoinCaptchaError]   = useState('');
   const [joinCaptchaRefresh, setJoinCaptchaRefresh] = useState(0);
-  const { isLocked: joinLocked, retryAfter: joinRetryAfter, lockForSeconds: joinLockFor } = useLockout('room_join');
+  const { isLocked: joinLocked, retryAfter: joinRetryAfter, lockForSeconds: joinLockFor, clearLockout: joinClearLock } = useLockout('room_join');
 
   // ── CAPTCHA & LOCKOUT: My Live Rooms ──
   const [myRoomsCaptchaId, setMyRoomsCaptchaId]       = useState('');
   const [myRoomsCaptchaAnswer, setMyRoomsCaptchaAnswer] = useState('');
   const [myRoomsCaptchaError, setMyRoomsCaptchaError]   = useState('');
   const [myRoomsCaptchaRefresh, setMyRoomsCaptchaRefresh] = useState(0);
-  const { isLocked: myRoomsLocked, retryAfter: myRoomsRetryAfter, lockForSeconds: myRoomsLockFor } = useLockout('my_rooms');
+  const { isLocked: myRoomsLocked, retryAfter: myRoomsRetryAfter, lockForSeconds: myRoomsLockFor, clearLockout: myRoomsClearLock } = useLockout('my_rooms');
+
+  // ── CAPTCHA: Admin AI Upload ──
+  const [adminAiCaptchaId, setAdminAiCaptchaId]       = useState('');
+  const [adminAiCaptchaAnswer, setAdminAiCaptchaAnswer] = useState('');
+  const [adminAiCaptchaError, setAdminAiCaptchaError]   = useState('');
+  const [adminAiCaptchaRefresh, setAdminAiCaptchaRefresh] = useState(0);
 
   // ── AI Quiz Generator state ──────────────────────────────────────────────────
   const [aiForm, setAiForm] = useState({
@@ -222,8 +228,11 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       setAdminError('');
       setRejoinError('');
       setStudentError('');
+      setJoinCaptchaError('');
       setMyRoomsError('');
+      setMyRoomsCaptchaError('');
       setMyRoomsLoading(false);
+      setAdminAiCaptchaError('');
       setAdminOtpCode('');
       setAdminNewPin('');
       setAdminOtpNotice('');
@@ -249,11 +258,19 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         if (targetStep === 'admin_my_rooms_list') {
           setMyRoomsLoading(true);
           const savedPin = sessionStorage.getItem('room_admin_pin') || '';
-          getAdminRooms(targetPhone, savedPin)
+          const savedNavToken = sessionStorage.getItem('room_admin_nav_token') || '';
+          getAdminRooms(targetPhone, savedPin, savedNavToken ? { hostNavToken: savedNavToken } : {})
             .then((res) => {
               setMyRoomsList(res.data?.data?.rooms || []);
+              if (res.data?.data?.hostNavToken) {
+                sessionStorage.setItem('room_admin_nav_token', res.data.data.hostNavToken);
+              }
             })
-            .catch(() => {
+            .catch((err) => {
+              if (err.response?.status === 400 || err.response?.status === 401) {
+                setStep('admin_my_rooms_auth');
+                setMyRoomsError('Please verify your PIN and CAPTCHA to view your rooms.');
+              }
               setMyRoomsList([]);
             })
             .finally(() => {
@@ -353,6 +370,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         mobile: pendingData.mobile,
         branch: pendingData.branch,
         password: pendingData.password || '',
+        ...(pendingData.reattemptToken ? { reattemptToken: pendingData.reattemptToken } : {}),
       });
 
       // Server returns fresh { student, room } after resetting stats
@@ -543,12 +561,15 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
     setAiParsing(true);
     setAiParseError('');
+    setAdminAiCaptchaError('');
 
     try {
       const formData = new FormData();
       if (aiForm.roomCode) {
         formData.append('roomCode', aiForm.roomCode.trim().toUpperCase());
       }
+      formData.append('captchaId', adminAiCaptchaId);
+      formData.append('captchaAnswer', adminAiCaptchaAnswer);
       aiFiles.forEach((f) => {
         formData.append('files', f.file);
       });
@@ -564,9 +585,15 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       setStep('admin_ai_review');
     } catch (err) {
       console.error('AI Document Parse error:', err);
-      setAiParseError(
-        err.response?.data?.error || err.message || 'Failed to parse document with Gemini Vision. Please try a clearer photo or file.'
-      );
+      if (err.response?.data?.captchaFailed) {
+        setAdminAiCaptchaError(err.response.data.error || 'Incorrect CAPTCHA. Please try again.');
+        setAdminAiCaptchaRefresh((p) => p + 1);
+      } else {
+        setAdminAiCaptchaRefresh((p) => p + 1);
+        setAiParseError(
+          err.response?.data?.error || err.message || 'Failed to parse document with Gemini Vision. Please try a clearer photo or file.'
+        );
+      }
     } finally {
       setAiParsing(false);
     }
@@ -958,7 +985,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         };
       });
 
-      await createAiRoom({
+      const createAiRes = await createAiRoom({
         adminName: aiForm.adminName.trim(),
         adminPhone: aiForm.adminPhone.trim(),
         roomCode: code,
@@ -978,6 +1005,9 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       sessionStorage.setItem(`room_admin_name_${code}`, aiForm.adminName.trim());
       sessionStorage.setItem('room_admin_phone', aiForm.adminPhone.trim());
       sessionStorage.setItem('room_admin_pin', pwd);
+      if (createAiRes.data?.data?.hostNavToken) {
+        sessionStorage.setItem('room_admin_nav_token', createAiRes.data.data.hostNavToken);
+      }
 
       handleClearAiFiles();
       onClose();
@@ -1022,7 +1052,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     try {
       const code = adminForm.roomCode.trim().toUpperCase();
       const pwd = adminForm.roomPassword.trim();
-      await createRoom({
+      const createRes = await createRoom({
         adminName: adminForm.adminName.trim(),
         adminPhone: adminForm.adminPhone.trim(),
         roomCode: code,
@@ -1041,6 +1071,9 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       sessionStorage.setItem(`room_admin_name_${code}`, adminForm.adminName.trim());
       sessionStorage.setItem('room_admin_phone', adminForm.adminPhone.trim());
       sessionStorage.setItem('room_admin_pin', pwd);
+      if (createRes.data?.data?.hostNavToken) {
+        sessionStorage.setItem('room_admin_nav_token', createRes.data.data.hostNavToken);
+      }
 
       onClose();
       navigate(`/room/admin/${code}`);
@@ -1080,13 +1113,16 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         roomPassword: pwd,
       });
 
-      const { adminName } = res.data.data;
+      const { adminName, hostNavToken } = res.data.data;
 
       // Persist credentials so dashboard can authenticate
       sessionStorage.setItem(`room_admin_pwd_${code}`, pwd);
       sessionStorage.setItem(`room_admin_name_${code}`, adminName);
       sessionStorage.setItem('room_admin_phone', rejoinForm.adminPhone.trim());
       sessionStorage.setItem('room_admin_pin', pwd);
+      if (hostNavToken) {
+        sessionStorage.setItem('room_admin_nav_token', hostNavToken);
+      }
 
       onClose();
       navigate(`/room/admin/${code}`);
@@ -1101,6 +1137,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const handleMyRoomsSubmit = async (e) => {
     e.preventDefault();
     setMyRoomsError('');
+    setMyRoomsCaptchaError('');
 
     const cleanPhone = myRoomsPhone.trim().replace(/\D/g, '').slice(-10);
     if (!cleanPhone || !/^\d{10}$/.test(cleanPhone)) {
@@ -1114,14 +1151,31 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
     setMyRoomsLoading(true);
     try {
-      const res = await getAdminRooms(cleanPhone, myRoomsPin.trim());
+      const res = await getAdminRooms(cleanPhone, myRoomsPin.trim(), {
+        captchaId: myRoomsCaptchaId,
+        captchaAnswer: myRoomsCaptchaAnswer,
+      });
+      myRoomsClearLock();
       const rooms = res.data?.data?.rooms || [];
       setMyRoomsList(rooms);
       sessionStorage.setItem('room_admin_phone', cleanPhone);
       sessionStorage.setItem('room_admin_pin', myRoomsPin.trim());
+      if (res.data?.data?.hostNavToken) {
+        sessionStorage.setItem('room_admin_nav_token', res.data.data.hostNavToken);
+      }
       setStep('admin_my_rooms_list');
     } catch (err) {
-      setMyRoomsError(err.response?.data?.error || 'Failed to load rooms. Please check your phone number and PIN.');
+      if (err.response?.status === 429) {
+        myRoomsLockFor(err.response.data.retryAfter || 15);
+        setMyRoomsError(err.response.data.error || 'Too many attempts. Please wait.');
+        setMyRoomsCaptchaRefresh((p) => p + 1);
+      } else if (err.response?.data?.captchaFailed) {
+        setMyRoomsCaptchaError(err.response.data.error || 'Incorrect CAPTCHA answer (case-sensitive). Please try again.');
+        setMyRoomsCaptchaRefresh((p) => p + 1);
+      } else {
+        setMyRoomsError(err.response?.data?.error || 'Failed to load rooms. Please check your phone number and PIN.');
+        setMyRoomsCaptchaRefresh((p) => p + 1);
+      }
     } finally {
       setMyRoomsLoading(false);
     }
@@ -1207,7 +1261,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     setAdminOtpLoading(true);
     setAdminOtpError('');
     try {
-      await resetAdminPin({
+      const resetRes = await resetAdminPin({
         adminPhone: cleanPhone,
         otp: adminOtpCode.trim(),
         newPIN: pin,
@@ -1218,7 +1272,12 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       sessionStorage.setItem('room_admin_phone', cleanPhone);
       sessionStorage.setItem('room_admin_pin', pin);
 
-      const res = await getAdminRooms(cleanPhone, pin);
+      const res = await getAdminRooms(cleanPhone, pin, {
+        otpToken: resetRes.data?.otpToken || '',
+      });
+      if (res.data?.data?.hostNavToken) {
+        sessionStorage.setItem('room_admin_nav_token', res.data.data.hostNavToken);
+      }
       setMyRoomsList(res.data?.data?.rooms || []);
       setStep('admin_my_rooms_list');
     } catch (err) {
@@ -1308,6 +1367,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const handleStudentSubmit = async (e) => {
     e.preventDefault();
     setStudentError('');
+    setJoinCaptchaError('');
 
     if (!studentForm.roomCode.trim()) {
       setStudentError('Please enter the Room Code.');
@@ -1344,7 +1404,10 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         mobile: studentForm.mobile.trim(),
         branch: studentForm.branch.trim(),
         password: studentForm.password.trim(),
+        captchaId: joinCaptchaId,
+        captchaAnswer: joinCaptchaAnswer,
       });
+      joinClearLock();
 
       // ── Strict Host-Approved Re-Attempt Queue ────────────────────────────
       if (res.data?.status === 'PENDING_HOST_APPROVAL' || res.data?.pendingApproval) {
@@ -1355,6 +1418,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
           name: studentForm.name.trim(),
           branch: studentForm.branch.trim(),
           password: studentForm.password.trim(),
+          reattemptToken: res.data?.reattemptToken || '',
         });
         setApprovalDenied(false);
         setApprovalSuccess(false);
@@ -1406,7 +1470,17 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       // Resume Room Quiz at exact active level
       navigate(`/quiz/${targetLevel}`);
     } catch (err) {
-      setStudentError(err.response?.data?.error || 'Failed to join room. Please check your credentials.');
+      if (err.response?.status === 429) {
+        joinLockFor(err.response.data.retryAfter || 15);
+        setStudentError(err.response.data.error || 'Too many attempts. Please wait.');
+        setJoinCaptchaRefresh((p) => p + 1);
+      } else if (err.response?.data?.captchaFailed) {
+        setJoinCaptchaError(err.response.data.error || 'Incorrect CAPTCHA answer (case-sensitive). Please try again.');
+        setJoinCaptchaRefresh((p) => p + 1);
+      } else {
+        setStudentError(err.response?.data?.error || 'Failed to join room. Please check your credentials.');
+        setJoinCaptchaRefresh((p) => p + 1);
+      }
     } finally {
       setStudentLoading(false);
     }
@@ -1804,23 +1878,38 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 </p>
               </div>
             ) : (
-              <div className="ai-actions-row" style={{ marginTop: '1.5rem' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setStep('admin_ai_details')}
-                >
-                  ← Back
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary ai-parse-submit-btn"
-                  onClick={handleAiParseSubmit}
-                  disabled={aiFiles.length === 0}
-                >
-                  ✨ Extract Questions
-                </button>
-              </div>
+              <>
+                <div style={{ marginTop: '1.5rem' }}>
+                  <Captcha
+                    captchaId={adminAiCaptchaId}
+                    setCaptchaId={setAdminAiCaptchaId}
+                    captchaAnswer={adminAiCaptchaAnswer}
+                    setCaptchaAnswer={setAdminAiCaptchaAnswer}
+                    disabled={aiParsing}
+                    error={adminAiCaptchaError}
+                    onClearError={() => setAdminAiCaptchaError('')}
+                    refreshTrigger={adminAiCaptchaRefresh}
+                    idPrefix="admin-ai"
+                  />
+                </div>
+                <div className="ai-actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setStep('admin_ai_details')}
+                  >
+                    ← Back
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary ai-parse-submit-btn"
+                    onClick={handleAiParseSubmit}
+                    disabled={aiFiles.length === 0}
+                  >
+                    ✨ Extract Questions
+                  </button>
+                </div>
+              </>
             )}
           </div>
         )}
@@ -2762,6 +2851,13 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
             {myRoomsError && <div className="server-error" role="alert">⚠️ {myRoomsError}</div>}
 
             <form onSubmit={handleMyRoomsSubmit} className="room-form" noValidate>
+              {myRoomsLocked && (
+                <div className="lockout-countdown-banner">
+                  <span className="lockout-icon">🔒</span>
+                  Too many attempts. Try again in {myRoomsRetryAfter}s
+                </div>
+              )}
+
               <div className="form-group">
                 <label className="form-label">Admin Phone Number</label>
                 <input
@@ -2771,6 +2867,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                   maxLength={10}
                   value={myRoomsPhone}
                   onChange={(e) => setMyRoomsPhone(e.target.value)}
+                  disabled={myRoomsLoading || myRoomsLocked}
                   autoFocus
                 />
               </div>
@@ -2783,6 +2880,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                   placeholder="Your secret host PIN / room password"
                   value={myRoomsPin}
                   onChange={(e) => setMyRoomsPin(e.target.value)}
+                  disabled={myRoomsLoading || myRoomsLocked}
                 />
               </div>
 
@@ -2797,10 +2895,22 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 </button>
               </div>
 
+              <Captcha
+                captchaId={myRoomsCaptchaId}
+                setCaptchaId={setMyRoomsCaptchaId}
+                captchaAnswer={myRoomsCaptchaAnswer}
+                setCaptchaAnswer={setMyRoomsCaptchaAnswer}
+                disabled={myRoomsLoading || myRoomsLocked}
+                error={myRoomsCaptchaError}
+                onClearError={() => setMyRoomsCaptchaError('')}
+                refreshTrigger={myRoomsCaptchaRefresh}
+                idPrefix="my-rooms"
+              />
+
               <button
                 type="submit"
                 className="btn btn-primary room-submit-btn"
-                disabled={myRoomsLoading}
+                disabled={myRoomsLoading || myRoomsLocked}
               >
                 {myRoomsLoading ? (
                   <><span className="btn-spinner" />Searching Sessions…</>
@@ -3146,6 +3256,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     maxLength={12}
                     value={studentForm.roomCode}
                     onChange={(e) => setStudentForm({ ...studentForm, roomCode: e.target.value.toUpperCase() })}
+                    disabled={studentLoading || joinLocked}
                     autoFocus
                   />
                 </div>
@@ -3158,6 +3269,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     placeholder="Host room password"
                     value={studentForm.roomPassword}
                     onChange={(e) => setStudentForm({ ...studentForm, roomPassword: e.target.value })}
+                    disabled={studentLoading || joinLocked}
                   />
                 </div>
               </div>
@@ -3173,6 +3285,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     placeholder="e.g. Ananya Sharma"
                     value={studentForm.name}
                     onChange={(e) => setStudentForm({ ...studentForm, name: e.target.value })}
+                    disabled={studentLoading || joinLocked}
                   />
                 </div>
 
@@ -3185,6 +3298,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     maxLength={10}
                     value={studentForm.mobile}
                     onChange={(e) => setStudentForm({ ...studentForm, mobile: e.target.value })}
+                    disabled={studentLoading || joinLocked}
                   />
                 </div>
 
@@ -3194,6 +3308,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     className="form-select"
                     value={studentForm.branch}
                     onChange={(e) => setStudentForm({ ...studentForm, branch: e.target.value })}
+                    disabled={studentLoading || joinLocked}
                   >
                     {BRANCHES.map((b) => (
                       <option key={b} value={b}>{b}</option>
@@ -3210,6 +3325,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     maxLength={20}
                     value={studentForm.password}
                     onChange={(e) => setStudentForm({ ...studentForm, password: e.target.value })}
+                    disabled={studentLoading || joinLocked}
                   />
                   <p className="form-hint">Used to privately view your results in My Results.</p>
                   {/* Forgot PIN link */}
@@ -3333,10 +3449,29 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 )}
               </div>
 
+              {joinLocked && (
+                <div className="lockout-countdown-banner">
+                  <span className="lockout-icon">🔒</span>
+                  Too many attempts. Try again in {joinRetryAfter}s
+                </div>
+              )}
+
+              <Captcha
+                captchaId={joinCaptchaId}
+                setCaptchaId={setJoinCaptchaId}
+                captchaAnswer={joinCaptchaAnswer}
+                setCaptchaAnswer={setJoinCaptchaAnswer}
+                disabled={studentLoading || joinLocked}
+                error={joinCaptchaError}
+                onClearError={() => setJoinCaptchaError('')}
+                refreshTrigger={joinCaptchaRefresh}
+                idPrefix="join"
+              />
+
               <button
                 type="submit"
                 className="btn btn-primary room-submit-btn"
-                disabled={studentLoading}
+                disabled={studentLoading || joinLocked}
               >
                 {studentLoading ? (
                   <><span className="btn-spinner" />Verifying &amp; Joining…</>

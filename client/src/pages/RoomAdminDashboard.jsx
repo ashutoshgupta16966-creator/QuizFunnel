@@ -79,6 +79,9 @@ export default function RoomAdminDashboard() {
       const res = await getRoomDetails(roomCode, adminPassword);
       if (controller.signal.aborted) return; // stale response
       setRoom(res.data.data);
+      if (res.data?.data?.hostNavToken) {
+        sessionStorage.setItem('room_admin_nav_token', res.data.data.hostNavToken);
+      }
       if (Array.isArray(res.data.data?.reattemptRequests)) {
         setPendingRequests(res.data.data.reattemptRequests);
       }

@@ -33,7 +33,7 @@ function PasswordGate({ onAuth }) {
   const [captchaAnswer, setCaptchaAnswer] = useState('');
   const [captchaError, setCaptchaError]   = useState('');
   const [captchaRefresh, setCaptchaRefresh] = useState(0);
-  const { isLocked, retryAfter, lockForSeconds } = useLockout('admin_login');
+  const { isLocked, retryAfter, lockForSeconds, clearLockout } = useLockout('admin_login');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -43,6 +43,7 @@ function PasswordGate({ onAuth }) {
     setCaptchaError('');
     try {
       await loginAdmin({ username: 'admin', password: pwd.trim(), captchaId, captchaAnswer });
+      clearLockout();
       sessionStorage.setItem('admin_pwd', pwd.trim());
       onAuth(pwd.trim());
     } catch (ex) {
@@ -92,6 +93,7 @@ function PasswordGate({ onAuth }) {
             setCaptchaAnswer={setCaptchaAnswer}
             disabled={loading || isLocked}
             error={captchaError}
+            onClearError={() => setCaptchaError('')}
             refreshTrigger={captchaRefresh}
             idPrefix="admin"
           />
