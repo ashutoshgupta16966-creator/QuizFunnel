@@ -204,10 +204,8 @@ function verifyAndConsumeFlowToken(token, purpose, subject) {
     entry.purpose === String(purpose || '') &&
     entry.subject === String(subject || '').trim();
 
-  if (!entry.reusable || !matches) {
-    if (!entry.reusable) {
-      flowTokenStore.delete(token);
-    }
+  if (!entry.reusable) {
+    flowTokenStore.delete(token);
   }
 
   return matches;
