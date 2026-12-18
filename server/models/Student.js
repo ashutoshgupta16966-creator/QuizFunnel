@@ -88,7 +88,8 @@ const StudentSchema = new mongoose.Schema({
   branch: {
     type: String,
     required: true,
-    enum: ['CSE', 'CSE-AIML', 'MBA'],
+    trim: true,
+    maxlength: [30, 'Branch must be 30 characters or less'],
   },
 
   password: {

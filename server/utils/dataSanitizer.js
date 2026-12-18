@@ -19,6 +19,38 @@ const mongoose = require('mongoose');
 const TOTAL_MAX_SCORE  = 45;
 const TOTAL_MAX_TIME_S = 1980; // 33 minutes in seconds
 const LEVEL_MAX_SCORES = { 1: 20, 2: 15, 3: 10, 4: 5 };
+const STANDARD_BRANCHES = ['CSE', 'CSE-AIML', 'MBA', 'IT', 'ECE', 'ME', 'CE', 'EE', 'BCA'];
+
+/**
+ * Cleans and normalizes a branch name (listed or custom).
+ * Rules: allow letters, spaces, hyphens, dots and &; collapse inner spaces;
+ * trim; cap at 30 chars; uppercase short acronyms (<=5 letters) else Title Case.
+ */
+function cleanBranchValue(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed === 'Other') return '';
+  const exactStandard = STANDARD_BRANCHES.find((b) => b === trimmed);
+  if (exactStandard) return exactStandard;
+
+  const collapsed = trimmed
+    .replace(/\s+/g, ' ')
+    .replace(/[^A-Za-z .\-&]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const limited = collapsed.slice(0, 30).trim();
+  if (!limited || !/[A-Za-z]/.test(limited)) return '';
+
+  const matchedStandard = STANDARD_BRANCHES.find((b) => b.toLowerCase() === limited.toLowerCase());
+  if (matchedStandard) return matchedStandard;
+
+  const letterCount = (limited.match(/[A-Za-z]/g) || []).length;
+  if (letterCount <= 5) {
+    return limited.toUpperCase();
+  }
+  return limited
+    .toLowerCase()
+    .replace(/(^|[\s.\-&])([a-z])/g, (_, sep, ch) => sep + ch.toUpperCase());
+}
 
 // ── Formatting & Clamping Helpers ─────────────────────────────────────────────
 /**
@@ -329,6 +361,8 @@ module.exports = {
   TOTAL_MAX_SCORE,
   TOTAL_MAX_TIME_S,
   LEVEL_MAX_SCORES,
+  STANDARD_BRANCHES,
+  cleanBranchValue,
   formatTimeMMSS,
   normalizeSeconds,
   clampScore,

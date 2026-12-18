@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getAdminStudents, getAdminStats, getLeaderboard, exportCSV, loginAdmin, getDb2SecurityLog } from '../api';
+import { STANDARD_BRANCHES } from '../config';
 import QrModal from '../components/QrModal';
 import ThemeToggle from '../components/ThemeToggle';
 import Captcha from '../components/Captcha';
@@ -187,6 +188,7 @@ export default function Admin() {
   const [search, setSearch]     = useState('');
   const [filterBranch, setFilterBranch] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+  const [branchFilterOptions, setBranchFilterOptions] = useState(STANDARD_BRANCHES);
 
   const fetchSecurityLog = useCallback(async (pwd) => {
     try {
@@ -214,6 +216,10 @@ export default function Admin() {
         getLeaderboard(pwd),
       ]);
       setStudents(studRes.data.data);
+      const customSeen = (studRes.data.data || [])
+        .map((s) => (s?.branch || '').trim())
+        .filter((b) => b && b !== 'Other');
+      setBranchFilterOptions((prev) => Array.from(new Set([...STANDARD_BRANCHES, ...prev, ...customSeen])));
       setStats(statsRes.data.data);
       setLeaderboard(lbRes.data.data);
     } catch (err) {
@@ -304,7 +310,7 @@ export default function Admin() {
             />
             <select className="admin-filter-select" value={filterBranch} onChange={(e) => setFilterBranch(e.target.value)}>
               <option value="">All Branches</option>
-              {['CSE', 'CSE-AIML', 'MBA'].map((b) => <option key={b}>{b}</option>)}
+              {branchFilterOptions.map((b) => <option key={b} value={b}>{b}</option>)}
             </select>
             <select className="admin-filter-select" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
               <option value="">All Statuses</option>

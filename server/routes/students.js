@@ -1,7 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const Student = require('../models/Student');
-const { formatTimeMMSS, normalizeSeconds, clampScore } = require('../utils/dataSanitizer');
+const { formatTimeMMSS, normalizeSeconds, clampScore, cleanBranchValue } = require('../utils/dataSanitizer');
 const {
   verifyCaptcha,
   checkLockout,
@@ -65,8 +65,8 @@ router.post('/register', async (req, res, next) => {
         error: 'Password/PIN must be at least 4 characters or digits.',
       });
     }
-    const validBranches = ['CSE', 'CSE-AIML', 'MBA'];
-    if (!validBranches.includes(branch)) {
+    const cleanedBranch = cleanBranchValue(branch);
+    if (!cleanedBranch) {
       return res.status(400).json({
         success: false,
         error: 'Invalid branch selected.',
@@ -88,7 +88,7 @@ router.post('/register', async (req, res, next) => {
     if (student) {
       // Re-attempt confirmed: Preserve attemptHistory! Reset active session fields for fresh attempt
       student.name = name.trim();
-      student.branch = branch;
+      student.branch = cleanedBranch;
       student.password = password.trim();
       student.currentLevel = 1;
       student.status = 'in-progress';
@@ -103,7 +103,7 @@ router.post('/register', async (req, res, next) => {
       student = await Student.create({
         name: name.trim(),
         mobile: mobile.trim(),
-        branch,
+        branch: cleanedBranch,
         password: password.trim(),
       });
     }
@@ -549,7 +549,7 @@ router.post('/save-practice-attempt', async (req, res, next) => {
   try {
     const mobile = String(req.body.mobile || '').trim();
     const name = String(req.body.name || req.body.studentName || 'Student').trim();
-    const branch = String(req.body.branch || 'CSE').trim();
+    const branch = cleanBranchValue(req.body.branch) || 'CSE';
     const password = String(req.body.password || '').trim();
 
     const totalScore = clampScore(req.body.totalScore ?? req.body.score ?? 0);

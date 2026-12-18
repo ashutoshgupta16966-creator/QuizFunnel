@@ -12,6 +12,8 @@ import {
   validateRequiredText,
   validateMobileNumber,
   validateCaptchaAnswer,
+  resolveBranchValue,
+  getLocalSavedBranchByMobile,
   scrollToFirstError,
 } from '../utils/formValidation';
 
@@ -192,7 +194,9 @@ export default function StudentAiPracticeModal({
   // Candidate details for persistent history sync
   const [candidateName, setCandidateName] = useState(homeFormData.name || '');
   const [candidateMobile, setCandidateMobile] = useState(homeFormData.mobile || '');
-  const [candidateBranch, setCandidateBranch] = useState(homeFormData.branch || 'CSE');
+  const [candidateBranch, setCandidateBranch] = useState(
+    resolveBranchValue(homeFormData?.branch) || 'CSE'
+  );
 
   // Upload State
   const [files, setFiles] = useState([]); // [{ file, name, size, type, previewUrl }]
@@ -276,7 +280,11 @@ export default function StudentAiPracticeModal({
     } else if (isOpen && !reattemptData) {
       setCandidateName(homeFormData?.name || '');
       setCandidateMobile(homeFormData?.mobile || '');
-      setCandidateBranch(homeFormData?.branch || 'CSE');
+      setCandidateBranch(
+        resolveBranchValue(homeFormData?.branch) ||
+          getLocalSavedBranchByMobile(homeFormData?.mobile) ||
+          'CSE'
+      );
       // Invalidate any past completed attempt or in-progress state: always land fresh on Step 1
       setStep('upload');
       setQuestions([]);
@@ -924,6 +932,11 @@ export default function StudentAiPracticeModal({
     // ── Dual Persistence: Save to LocalStorage & MongoDB ────────────────────
     const studentMobile = candidateMobile.trim();
     const studentName = candidateName.trim() || 'Student';
+    const resolvedPracticeBranch =
+      resolveBranchValue(homeFormData?.branch) ||
+      getLocalSavedBranchByMobile(studentMobile) ||
+      candidateBranch ||
+      'CSE';
     const practiceStructure = calculateQuizStructure(questions.length);
     const calculatedTotalLevels = practiceStructure.totalLevels || Math.max(...questions.map((q) => Number(q.level) || 1), 1);
 
@@ -933,7 +946,7 @@ export default function StudentAiPracticeModal({
       attemptDate: new Date().toISOString(),
       studentName,
       mobile: studentMobile,
-      branch: candidateBranch,
+      branch: resolvedPracticeBranch,
       levelReached: calculatedTotalLevels,
       totalLevels: calculatedTotalLevels,
       totalScore: score,
@@ -971,7 +984,7 @@ export default function StudentAiPracticeModal({
         await savePracticeAttempt({
           mobile: studentMobile,
           studentName,
-          branch: candidateBranch,
+          branch: resolvedPracticeBranch,
           subject,
           unit,
           score,

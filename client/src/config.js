@@ -39,7 +39,19 @@ export const LEVELS = {
 };
 
 export const TOTAL_LEVELS = 4;
-export const BRANCHES = ['CSE', 'CSE-AIML', 'MBA'];
+export const BRANCHES = [
+  'CSE',
+  'CSE-AIML',
+  'MBA',
+  'IT',
+  'ECE',
+  'ME',
+  'CE',
+  'EE',
+  'BCA',
+  'Other',
+];
+export const STANDARD_BRANCHES = BRANCHES.filter((b) => b !== 'Other');
 
 /**
  * Calculates the passing cutoff for a given level question count using

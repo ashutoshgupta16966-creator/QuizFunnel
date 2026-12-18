@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   registerStudent,
@@ -7,9 +7,10 @@ import {
   verifySmsOtp,
   resetPasswordWithOtp,
   deleteStudentAttempt,
+  getStudentStatus,
 } from '../api';
 import { useQuiz } from '../context/QuizContext';
-import { BRANCHES, LEVELS } from '../config';
+import { LEVELS } from '../config';
 import QrModal from '../components/QrModal';
 import ThemeToggle from '../components/ThemeToggle';
 import DuplicateConfirmModal from '../components/DuplicateConfirmModal';
@@ -20,14 +21,20 @@ import StudentAiPracticeModal from '../components/StudentAiPracticeModal';
 import GuidanceDrawer, { GUIDES } from '../components/GuidanceDrawer';
 import Captcha from '../components/Captcha';
 import RequiredStar from '../components/RequiredStar';
+import BranchSelector from '../components/BranchSelector';
 import { useLockout } from '../utils/useLockout';
 import {
   validateRequiredText,
   validateMobileNumber,
   validatePasswordPin,
-  validateBranch,
+  validateBranchSelection,
   validateOtpCode,
   validateCaptchaAnswer,
+  resolveBranchValue,
+  cleanCustomBranch,
+  splitBranchValue,
+  saveLocalBranchByMobile,
+  getLocalSavedBranchByMobile,
   scrollToFirstError,
 } from '../utils/formValidation';
 
@@ -57,8 +64,10 @@ export default function EntryForm() {
   const [showHomeExitModal, setShowHomeExitModal] = useState(false);
 
   // Registration Form state
-  const [form, setForm] = useState({ name: '', mobile: '', branch: '', password: '' });
+  const [form, setForm] = useState({ name: '', mobile: '', branch: '', customBranch: '', password: '' });
   const [errors, setErrors] = useState({});
+  const branchManuallyEditedRef = useRef(false);
+  const autoFilledMobileRef = useRef('');
   const [loading, setLoading] = useState(false);
   const [serverError, setServerError] = useState('');
 
@@ -328,11 +337,61 @@ export default function EntryForm() {
     };
   }, [resendTimer]);
 
+  // Auto-prefill saved branch (including custom "Other") when a returning student types their 10-digit phone
+  useEffect(() => {
+    const cleanMob = form.mobile.trim();
+    if (!/^\d{10}$/.test(cleanMob)) {
+      if (!branchManuallyEditedRef.current && autoFilledMobileRef.current) {
+        autoFilledMobileRef.current = '';
+        setForm((prev) => ({ ...prev, branch: '', customBranch: '' }));
+      }
+      return;
+    }
+
+    if (branchManuallyEditedRef.current) return;
+    if (autoFilledMobileRef.current === cleanMob) return;
+
+    let cancelled = false;
+    const applySavedBranch = (savedBranch) => {
+      if (!savedBranch || cancelled || branchManuallyEditedRef.current) return;
+      const split = splitBranchValue(savedBranch);
+      if (!split.branch) return;
+      autoFilledMobileRef.current = cleanMob;
+      setForm((prev) => ({
+        ...prev,
+        branch: split.branch,
+        customBranch: split.customBranch,
+      }));
+      setErrors((prev) => ({ ...prev, branch: '', customBranch: '' }));
+    };
+
+    const localBranch = getLocalSavedBranchByMobile(cleanMob);
+    if (localBranch) {
+      applySavedBranch(localBranch);
+    }
+
+    getStudentStatus(cleanMob)
+      .then((res) => {
+        const srvBranch = res.data?.data?.branch;
+        if (srvBranch) {
+          applySavedBranch(srvBranch);
+        }
+      })
+      .catch(() => {
+        // Ignore 404 or offline lookup failures
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [form.mobile]);
+
   // Registration validation
-  const validateField = (fieldName, value) => {
+  const validateField = (fieldName, value, currentForm = form) => {
     if (fieldName === 'name') return validateRequiredText(value, 'Full name is required.');
     if (fieldName === 'mobile') return validateMobileNumber(value);
-    if (fieldName === 'branch') return validateBranch(value);
+    if (fieldName === 'branch') return validateBranchSelection(value, currentForm.customBranch).branchError;
+    if (fieldName === 'customBranch') return validateBranchSelection(currentForm.branch, value).customError;
     if (fieldName === 'password') return validatePasswordPin(value, 4, 'Password / PIN');
     return '';
   };
@@ -341,21 +400,32 @@ export default function EntryForm() {
     const e = {};
     const nameErr = validateField('name', form.name);
     const mobileErr = validateField('mobile', form.mobile);
-    const branchErr = validateField('branch', form.branch);
+    const { branchError, customError } = validateBranchSelection(form.branch, form.customBranch);
     const passwordErr = validateField('password', form.password);
     if (nameErr) e.name = nameErr;
     if (mobileErr) e.mobile = mobileErr;
-    if (branchErr) e.branch = branchErr;
+    if (branchError) e.branch = branchError;
+    if (customError) e.customBranch = customError;
     if (passwordErr) e.password = passwordErr;
     return e;
   };
 
+  const branchValidationState = validateBranchSelection(form.branch, form.customBranch);
   const isRegValid =
     !validateField('name', form.name) &&
     !validateField('mobile', form.mobile) &&
-    !validateField('branch', form.branch) &&
+    !branchValidationState.branchError &&
+    !branchValidationState.customError &&
     !validateField('password', form.password) &&
     !validateCaptchaAnswer(regCaptchaAnswer);
+
+  const modalHomeFormData = useMemo(
+    () => ({
+      ...form,
+      branch: resolveBranchValue(form.branch, form.customBranch),
+    }),
+    [form]
+  );
 
   const isAuthValid =
     !validateMobileNumber(authForm.mobile) &&
@@ -376,9 +446,50 @@ export default function EntryForm() {
     setServerError('');
   };
 
+  const handleBranchSelect = (nextBranch) => {
+    branchManuallyEditedRef.current = true;
+    const isOther = nextBranch === 'Other';
+    setForm((prev) => ({
+      ...prev,
+      branch: nextBranch,
+      customBranch: isOther ? prev.customBranch : '',
+    }));
+    setErrors((prev) => ({
+      ...prev,
+      branch: isOther || nextBranch ? '' : 'Please select your branch',
+      customBranch: '',
+    }));
+    setServerError('');
+  };
+
+  const handleCustomBranchChange = (nextVal) => {
+    branchManuallyEditedRef.current = true;
+    setForm((prev) => ({ ...prev, customBranch: nextVal }));
+    if (errors.customBranch) {
+      const { customError } = validateBranchSelection('Other', nextVal);
+      setErrors((prev) => ({ ...prev, customBranch: customError }));
+    }
+    setServerError('');
+  };
+
+  const handleCustomBranchBlur = () => {
+    if (form.branch !== 'Other') return;
+    const cleaned = cleanCustomBranch(form.customBranch);
+    if (cleaned && cleaned !== form.customBranch) {
+      setForm((prev) => ({ ...prev, customBranch: cleaned }));
+      if (errors.customBranch) {
+        setErrors((prev) => ({ ...prev, customBranch: '' }));
+      }
+    }
+  };
+
   const executeRegistration = async (isConfirmed = false) => {
     if (isConfirmed) {
       setShowDuplicateModal(false);
+    }
+    const finalBranch = resolveBranchValue(form.branch, form.customBranch);
+    if (form.branch === 'Other' && finalBranch && finalBranch !== form.customBranch) {
+      setForm((prev) => ({ ...prev, customBranch: finalBranch }));
     }
     setLoading(true);
     setServerError('');
@@ -388,7 +499,7 @@ export default function EntryForm() {
       const res = await registerStudent({
         name:             form.name.trim(),
         mobile:           form.mobile.trim(),
-        branch:           form.branch,
+        branch:           finalBranch,
         password:         form.password.trim(),
         confirmDuplicate: isConfirmed,
         captchaId:        regCaptchaId,
@@ -398,6 +509,7 @@ export default function EntryForm() {
       regClearLock();
       setDuplicateConfirmToken('');
       const student = res.data.data;
+      saveLocalBranchByMobile(student?.mobile || form.mobile, student?.branch || finalBranch);
       saveStudent(student);
       setShowDuplicateModal(false);
       navigate(`/quiz/${student.currentLevel || 1}`);
@@ -437,6 +549,7 @@ export default function EntryForm() {
       if (errs.name) invalidOrder.push('name');
       if (errs.mobile) invalidOrder.push('mobile');
       if (errs.branch) invalidOrder.push('branch');
+      if (errs.customBranch) invalidOrder.push('custom-branch');
       if (errs.password) invalidOrder.push('password');
       if (captchaErr) invalidOrder.push('register-captcha-input');
       scrollToFirstError(invalidOrder);
@@ -841,7 +954,7 @@ export default function EntryForm() {
           setShowAiPracticeModal(false);
           setPracticeReattemptData(null);
         }}
-        homeFormData={form}
+        homeFormData={modalHomeFormData}
         reattemptData={practiceReattemptData}
       />
       <DuplicateConfirmModal
@@ -869,7 +982,7 @@ export default function EntryForm() {
           setShowRoomRoleModal(false);
           setRoomModalStep('select_role');
         }}
-        homeFormData={form}
+        homeFormData={modalHomeFormData}
         initialStep={roomModalStep}
         initialPhone={roomModalPhone}
       />
@@ -916,23 +1029,19 @@ export default function EntryForm() {
           </div>
 
           {/* Branch */}
-          <div className="form-group">
-            <label className="form-label" htmlFor="branch">
-              Branch <RequiredStar />
-            </label>
-            <select
-              id="branch" name="branch"
-              className={`form-select${errors.branch ? ' form-input-error' : ''}`}
-              value={form.branch}
-              onChange={handleChange}
-            >
-              <option value="">Select your branch</option>
-              {BRANCHES.map((b) => (
-                <option key={b} value={b}>{b}</option>
-              ))}
-            </select>
-            {errors.branch && <p className="form-error">{errors.branch}</p>}
-          </div>
+          <BranchSelector
+            selectId="branch"
+            selectName="branch"
+            customId="custom-branch"
+            customName="customBranch"
+            branch={form.branch}
+            customBranch={form.customBranch}
+            onBranchSelect={handleBranchSelect}
+            onCustomBranchChange={handleCustomBranchChange}
+            onCustomBranchBlur={handleCustomBranchBlur}
+            branchError={errors.branch}
+            customError={errors.customBranch}
+          />
 
           {/* Password / PIN Setup */}
           <div className="form-group">

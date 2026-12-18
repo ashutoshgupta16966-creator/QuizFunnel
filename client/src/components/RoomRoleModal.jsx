@@ -1,21 +1,27 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuiz } from '../context/QuizContext';
-import { createRoom, createAiRoom, parseAiQuizDocument, joinRoom, rejoinRoom, checkReattemptStatus, getAdminRooms, renameRoom, deleteRoom, sendAdminOtp, verifyAdminOtp, resetAdminPin, generateMcqOptions, sendSmsOtp, verifySmsOtp, resetPasswordWithOtp, updateAiQuestionAnswer } from '../api';
+import { createRoom, createAiRoom, parseAiQuizDocument, joinRoom, rejoinRoom, checkReattemptStatus, getAdminRooms, renameRoom, deleteRoom, sendAdminOtp, verifyAdminOtp, resetAdminPin, generateMcqOptions, sendSmsOtp, verifySmsOtp, resetPasswordWithOtp, updateAiQuestionAnswer, getStudentStatus } from '../api';
 import { joinStudentRoomSocket } from '../utils/socket';
-import { BRANCHES, calculateQuizStructure } from '../config';
+import { calculateQuizStructure } from '../config';
 import ThemeToggle from './ThemeToggle';
 import GuidanceDrawer, { GUIDES } from './GuidanceDrawer';
 import Captcha from './Captcha';
 import RequiredStar from './RequiredStar';
+import BranchSelector from './BranchSelector';
 import { useLockout } from '../utils/useLockout';
 import {
   validateRequiredText,
   validateMobileNumber,
   validatePasswordPin,
-  validateBranch,
+  validateBranchSelection,
   validateOtpCode,
   validateCaptchaAnswer,
+  resolveBranchValue,
+  cleanCustomBranch,
+  splitBranchValue,
+  saveLocalBranchByMobile,
+  getLocalSavedBranchByMobile,
   scrollToFirstError,
 } from '../utils/formValidation';
 
@@ -148,8 +154,11 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     name: '',
     mobile: '',
     branch: '',
+    customBranch: '',
     password: '',
   });
+  const studentBranchEditedRef = useRef(false);
+  const studentAutoFilledMobileRef = useRef('');
   const [studentLoading, setStudentLoading] = useState(false);
   const [studentError, setStudentError] = useState('');
 
@@ -305,11 +314,15 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         setMyRoomsList([]);
       }
 
+      const homeSplit = splitBranchValue(homeFormData.branch);
+      studentBranchEditedRef.current = Boolean(homeSplit.branch);
+      studentAutoFilledMobileRef.current = homeSplit.branch ? (homeFormData.mobile || '') : '';
       setStudentForm((prev) => ({
         ...prev,
         name: homeFormData.name || prev.name || '',
         mobile: homeFormData.mobile || prev.mobile || '',
-        branch: homeFormData.branch || prev.branch || '',
+        branch: homeSplit.branch || prev.branch || '',
+        customBranch: homeSplit.branch ? homeSplit.customBranch : (prev.customBranch || ''),
         password: homeFormData.password || prev.password || '',
       }));
     }
@@ -321,6 +334,56 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       modalCardRef.current.scrollTop = 0;
     }
   }, [isOpen, step]);
+
+  // Auto-prefill saved branch (including custom "Other") in Join Room when returning student enters phone
+  useEffect(() => {
+    if (!isOpen || step !== 'student_join') return;
+    const cleanMob = studentForm.mobile.trim();
+    if (!/^\d{10}$/.test(cleanMob)) {
+      if (!studentBranchEditedRef.current && studentAutoFilledMobileRef.current) {
+        studentAutoFilledMobileRef.current = '';
+        setStudentForm((prev) => ({ ...prev, branch: '', customBranch: '' }));
+      }
+      return;
+    }
+
+    if (studentBranchEditedRef.current) return;
+    if (studentAutoFilledMobileRef.current === cleanMob) return;
+
+    let cancelled = false;
+    const applySavedBranch = (savedBranch) => {
+      if (!savedBranch || cancelled || studentBranchEditedRef.current) return;
+      const split = splitBranchValue(savedBranch);
+      if (!split.branch) return;
+      studentAutoFilledMobileRef.current = cleanMob;
+      setStudentForm((prev) => ({
+        ...prev,
+        branch: split.branch,
+        customBranch: split.customBranch,
+      }));
+      setStudentFieldErrors((prev) => ({ ...prev, branch: '', customBranch: '' }));
+    };
+
+    const localBranch = getLocalSavedBranchByMobile(cleanMob);
+    if (localBranch) {
+      applySavedBranch(localBranch);
+    }
+
+    getStudentStatus(cleanMob)
+      .then((res) => {
+        const srvBranch = res.data?.data?.branch;
+        if (srvBranch) {
+          applySavedBranch(srvBranch);
+        }
+      })
+      .catch(() => {
+        // Ignore 404 or offline lookup errors
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, step, studentForm.mobile]);
 
   // ── Listen for Host Re-Attempt Approval / Denial ──────────────────────────────
   useEffect(() => {
@@ -508,12 +571,14 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const isAdminOtpValid = !validateOtpCode(adminOtpCode, 4);
   const isAdminNewPinValid = !validatePasswordPin(adminNewPin, 4, 'New PIN / Password');
 
+  const studentBranchValidation = validateBranchSelection(studentForm.branch, studentForm.customBranch);
   const isStudentJoinValid =
     !validateRequiredText(studentForm.roomCode, 'Room code is required.') &&
     !validatePasswordPin(studentForm.roomPassword, 4, 'Room Password') &&
     !validateRequiredText(studentForm.name, 'Full name is required.') &&
     !validateMobileNumber(studentForm.mobile) &&
-    !validateBranch(studentForm.branch) &&
+    !studentBranchValidation.branchError &&
+    !studentBranchValidation.customError &&
     !validatePasswordPin(studentForm.password, 4, 'Personal Password / PIN') &&
     !validateCaptchaAnswer(joinCaptchaAnswer);
 
@@ -1497,11 +1562,14 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     const roomPasswordErr = validatePasswordPin(studentForm.roomPassword, 4, 'Room Password');
     const nameErr = validateRequiredText(studentForm.name, 'Full name is required.');
     const mobileErr = validateMobileNumber(studentForm.mobile);
-    const branchErr = validateBranch(studentForm.branch);
+    const { branchError: branchErr, customError: customBranchErr } = validateBranchSelection(
+      studentForm.branch,
+      studentForm.customBranch
+    );
     const passwordErr = validatePasswordPin(studentForm.password, 4, 'Personal Password / PIN');
     const captchaErr = validateCaptchaAnswer(joinCaptchaAnswer);
 
-    if (roomCodeErr || roomPasswordErr || nameErr || mobileErr || branchErr || passwordErr || captchaErr) {
+    if (roomCodeErr || roomPasswordErr || nameErr || mobileErr || branchErr || customBranchErr || passwordErr || captchaErr) {
       setStudentFieldErrors((prev) => ({
         ...prev,
         roomCode: roomCodeErr,
@@ -1509,6 +1577,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         name: nameErr,
         mobile: mobileErr,
         branch: branchErr,
+        customBranch: customBranchErr,
         password: passwordErr,
       }));
       if (captchaErr) setJoinCaptchaError(captchaErr);
@@ -1518,10 +1587,16 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       if (nameErr) invalidOrder.push('join-student-name');
       if (mobileErr) invalidOrder.push('join-student-mobile');
       if (branchErr) invalidOrder.push('join-student-branch');
+      if (customBranchErr) invalidOrder.push('join-custom-branch');
       if (passwordErr) invalidOrder.push('join-student-password');
       if (captchaErr) invalidOrder.push('join-captcha-input');
       scrollToFirstError(invalidOrder);
       return;
+    }
+
+    const finalBranch = resolveBranchValue(studentForm.branch, studentForm.customBranch);
+    if (studentForm.branch === 'Other' && finalBranch && finalBranch !== studentForm.customBranch) {
+      setStudentForm((prev) => ({ ...prev, customBranch: finalBranch }));
     }
 
     setStudentFieldErrors({});
@@ -1533,7 +1608,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         roomPassword: studentForm.roomPassword.trim(),
         name: studentForm.name.trim(),
         mobile: studentForm.mobile.trim(),
-        branch: studentForm.branch.trim(),
+        branch: finalBranch,
         password: studentForm.password.trim(),
         captchaId: joinCaptchaId,
         captchaAnswer: joinCaptchaAnswer,
@@ -1547,7 +1622,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
           roomPassword: studentForm.roomPassword.trim(),
           mobile: studentForm.mobile.trim(),
           name: studentForm.name.trim(),
-          branch: studentForm.branch.trim(),
+          branch: finalBranch,
           password: studentForm.password.trim(),
           reattemptToken: res.data?.reattemptToken || '',
         });
@@ -1560,6 +1635,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       const { student, room } = res.data.data;
 
       // 1. Save student in context & localStorage
+      saveLocalBranchByMobile(student?.mobile || studentForm.mobile, student?.branch || finalBranch);
       saveStudent(student);
 
       // 2. Set room session in context & localStorage (include progressionMode so Quiz.jsx can detect Open Attempt)
@@ -3675,34 +3751,51 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                   {studentFieldErrors.mobile && <p className="form-error">{studentFieldErrors.mobile}</p>}
                 </div>
 
-                <div className="form-group">
-                  <label className="form-label" htmlFor="join-student-branch">
-                    Branch <RequiredStar />
-                  </label>
-                  <select
-                    id="join-student-branch"
-                    className={`form-select${studentFieldErrors.branch ? ' form-input-error' : ''}`}
-                    value={studentForm.branch}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setStudentForm({ ...studentForm, branch: val });
-                      setStudentError('');
-                      if (studentFieldErrors.branch) {
-                        setStudentFieldErrors((prev) => ({
-                          ...prev,
-                          branch: validateBranch(val),
-                        }));
+                <BranchSelector
+                  selectId="join-student-branch"
+                  selectName="branch"
+                  customId="join-custom-branch"
+                  customName="customBranch"
+                  branch={studentForm.branch}
+                  customBranch={studentForm.customBranch}
+                  onBranchSelect={(nextBranch) => {
+                    studentBranchEditedRef.current = true;
+                    const isOther = nextBranch === 'Other';
+                    setStudentForm((prev) => ({
+                      ...prev,
+                      branch: nextBranch,
+                      customBranch: isOther ? prev.customBranch : '',
+                    }));
+                    setStudentError('');
+                    setStudentFieldErrors((prev) => ({
+                      ...prev,
+                      branch: isOther || nextBranch ? '' : 'Please select your branch',
+                      customBranch: '',
+                    }));
+                  }}
+                  onCustomBranchChange={(nextVal) => {
+                    studentBranchEditedRef.current = true;
+                    setStudentForm((prev) => ({ ...prev, customBranch: nextVal }));
+                    setStudentError('');
+                    if (studentFieldErrors.customBranch) {
+                      const { customError } = validateBranchSelection('Other', nextVal);
+                      setStudentFieldErrors((prev) => ({ ...prev, customBranch: customError }));
+                    }
+                  }}
+                  onCustomBranchBlur={() => {
+                    if (studentForm.branch !== 'Other') return;
+                    const cleaned = cleanCustomBranch(studentForm.customBranch);
+                    if (cleaned && cleaned !== studentForm.customBranch) {
+                      setStudentForm((prev) => ({ ...prev, customBranch: cleaned }));
+                      if (studentFieldErrors.customBranch) {
+                        setStudentFieldErrors((prev) => ({ ...prev, customBranch: '' }));
                       }
-                    }}
-                    disabled={studentLoading || joinLocked}
-                  >
-                    <option value="">Select your branch</option>
-                    {BRANCHES.map((b) => (
-                      <option key={b} value={b}>{b}</option>
-                    ))}
-                  </select>
-                  {studentFieldErrors.branch && <p className="form-error">{studentFieldErrors.branch}</p>}
-                </div>
+                    }
+                  }}
+                  branchError={studentFieldErrors.branch}
+                  customError={studentFieldErrors.customBranch}
+                  disabled={studentLoading || joinLocked}
+                />
 
                 <div className="form-group">
                   <label className="form-label" htmlFor="join-student-password">

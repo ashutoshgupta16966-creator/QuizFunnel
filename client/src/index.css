@@ -315,6 +315,26 @@ a { color: inherit; }
   padding-right: 2.5rem;
 }
 .form-select option { background: var(--surface); color: var(--text); }
+.form-select option:disabled { color: var(--text-dim); }
+
+.branch-selector-group {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.branch-custom-group {
+  margin-top: 0.75rem;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.branch-tag {
+  display: inline-block;
+  max-width: 180px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
 
 .form-error {
   color: var(--danger); font-size: 0.78rem; margin-top: 0.3rem;
@@ -5751,6 +5771,7 @@ a { color: inherit; }
 .breakdown-title-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
   font-size: 0.88rem;
   color: var(--text, #f4f4f5);
@@ -5767,6 +5788,8 @@ a { color: inherit; }
   border-radius: 4px;
   font-size: 0.72rem;
   font-weight: 700;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .breakdown-mobile-meta {

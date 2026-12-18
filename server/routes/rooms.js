@@ -21,6 +21,7 @@ const LEVELS = require('../config/levels');
 const { calculateQuizStructure } = LEVELS;
 const { parseQuizDocumentWithGemini, sanitizeMcqOptions, cleanOptionPrefix } = require('../controllers/aiVisionController');
 const { generateMcqOptionsUnified } = require('../services/aiProvider');
+const { cleanBranchValue } = require('../utils/dataSanitizer');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -484,6 +485,11 @@ router.post('/join', async (req, res, next) => {
       return res.status(400).json({ success: false, error: 'Mobile number must be exactly 10 digits.' });
     }
 
+    const cleanedBranch = cleanBranchValue(branch);
+    if (!cleanedBranch) {
+      return res.status(400).json({ success: false, error: 'Please select or enter a valid branch.' });
+    }
+
     const lockoutKey = getLockoutKey(cleanMobile, req);
     const lockoutStatus = checkLockout(lockoutKey);
     if (lockoutStatus.locked) {
@@ -576,7 +582,7 @@ router.post('/join', async (req, res, next) => {
           const newRequest = {
             mobile: cleanMobile,
             name: name.trim(),
-            branch: branch.trim(),
+            branch: cleanedBranch,
             status: 'pending',
             requestedAt: new Date(),
             previousStatus: existingParticipant.status,
@@ -625,7 +631,7 @@ router.post('/join', async (req, res, next) => {
       student = await Student.create({
         name: name.trim(),
         mobile: cleanMobile,
-        branch: branch.trim(),
+        branch: cleanedBranch,
         password: password.trim(),
         status: 'in-progress',
         currentLevel: 1,
@@ -634,7 +640,7 @@ router.post('/join', async (req, res, next) => {
     } else {
       // If student already exists, update their record and active round state
       student.name = name.trim();
-      student.branch = branch.trim();
+      student.branch = cleanedBranch;
       if (password && password.trim().length >= 4) {
         student.password = password.trim();
       }
@@ -674,7 +680,7 @@ router.post('/join', async (req, res, next) => {
     const participantDoc = {
       mobile: cleanMobile,
       name: name.trim() || existingParticipant?.name || 'Student',
-      branch: branch.trim() || existingParticipant?.branch || 'CSE',
+      branch: cleanedBranch || existingParticipant?.branch || 'CSE',
       level: (!isReattemptStudent && existingParticipant) ? (existingParticipant.level || 1) : 1,
       score: (!isReattemptStudent && existingParticipant) ? (existingParticipant.score || 0) : 0,
       timeTaken: (!isReattemptStudent && existingParticipant) ? (existingParticipant.timeTaken || 0) : 0,
