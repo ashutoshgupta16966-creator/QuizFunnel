@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuiz } from '../context/QuizContext';
 import { createRoom, createAiRoom, parseAiQuizDocument, joinRoom, rejoinRoom, checkReattemptStatus, getAdminRooms, renameRoom, deleteRoom, sendAdminOtp, verifyAdminOtp, resetAdminPin, generateMcqOptions, sendSmsOtp, verifySmsOtp, resetPasswordWithOtp, updateAiQuestionAnswer } from '../api';
@@ -7,7 +7,17 @@ import { BRANCHES, calculateQuizStructure } from '../config';
 import ThemeToggle from './ThemeToggle';
 import GuidanceDrawer, { GUIDES } from './GuidanceDrawer';
 import Captcha from './Captcha';
+import RequiredStar from './RequiredStar';
 import { useLockout } from '../utils/useLockout';
+import {
+  validateRequiredText,
+  validateMobileNumber,
+  validatePasswordPin,
+  validateBranch,
+  validateOtpCode,
+  validateCaptchaAnswer,
+  scrollToFirstError,
+} from '../utils/formValidation';
 
 /**
  * Generate a random, readable 6-character room code.
@@ -51,8 +61,16 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const navigate = useNavigate();
   const { saveStudent, setRoomSession } = useQuiz();
 
+  const modalCardRef = useRef(null);
   const [step, setStep] = useState(initialStep || 'select_role');
   // steps: 'select_role' | 'admin_create' | 'admin_rejoin' | 'admin_my_rooms_auth' | 'admin_my_rooms_list' | 'student_join' | 'waiting_approval'
+
+  const [adminCreateErrors, setAdminCreateErrors] = useState({});
+  const [aiDetailsErrors, setAiDetailsErrors] = useState({});
+  const [aiUploadFileError, setAiUploadFileError] = useState('');
+  const [myRoomsErrors, setMyRoomsErrors] = useState({});
+  const [adminOtpFieldErrors, setAdminOtpFieldErrors] = useState({});
+  const [studentFieldErrors, setStudentFieldErrors] = useState({});
 
   // ── Pending Approval State ───────────────────────────────────────────────────
   const [pendingData, setPendingData] = useState(null);
@@ -129,7 +147,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     roomPassword: '',
     name: '',
     mobile: '',
-    branch: 'CSE',
+    branch: '',
     password: '',
   });
   const [studentLoading, setStudentLoading] = useState(false);
@@ -252,6 +270,12 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       setAiDetailsError('');
       setAiReviewError('');
       setAiBulkFormatMode('manual');
+      setAdminCreateErrors({});
+      setAiDetailsErrors({});
+      setAiUploadFileError('');
+      setMyRoomsErrors({});
+      setAdminOtpFieldErrors({});
+      setStudentFieldErrors({});
 
       if (targetPhone) {
         setMyRoomsPhone(targetPhone);
@@ -285,11 +309,18 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
         ...prev,
         name: homeFormData.name || prev.name || '',
         mobile: homeFormData.mobile || prev.mobile || '',
-        branch: homeFormData.branch || prev.branch || 'CSE',
+        branch: homeFormData.branch || prev.branch || '',
         password: homeFormData.password || prev.password || '',
       }));
     }
   }, [isOpen, initialStep, initialPhone, homeFormData]);
+
+  // Reset modal scroll position whenever switching between steps
+  useEffect(() => {
+    if (isOpen && modalCardRef.current) {
+      modalCardRef.current.scrollTop = 0;
+    }
+  }, [isOpen, step]);
 
   // ── Listen for Host Re-Attempt Approval / Denial ──────────────────────────────
   useEffect(() => {
@@ -443,32 +474,81 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   if (!isOpen) return null;
 
   // ── AI Quiz Generator Handlers ─────────────────────────────────────────────
+  const isAiDetailsValid =
+    !validateRequiredText(aiForm.adminName, 'Host / Admin name is required.') &&
+    !validateMobileNumber(aiForm.adminPhone) &&
+    !validateRequiredText(aiForm.roomCode, 'Room code is required.') &&
+    !validatePasswordPin(aiForm.roomPassword, 4, 'Room Password');
+
+  const isAiUploadValid =
+    aiFiles.length > 0 &&
+    !validateCaptchaAnswer(adminAiCaptchaAnswer);
+
+  const isAiReviewValid =
+    aiResult.questions.length > 0 &&
+    aiResult.questions.every((q) => {
+      if (!q?.questionText?.trim()) return false;
+      if (q.questionType === 'direct') {
+        return Boolean(q.directAnswer && String(q.directAnswer).trim());
+      }
+      return Array.isArray(q.options) && q.options.length >= 4 && [0, 1, 2, 3].every((idx) => Boolean(q.options[idx]?.trim()));
+    });
+
+  const isAdminCreateValid =
+    !validateRequiredText(adminForm.adminName, 'Host / Admin name is required.') &&
+    !validateMobileNumber(adminForm.adminPhone) &&
+    !validateRequiredText(adminForm.roomCode, 'Room code is required.') &&
+    !validatePasswordPin(adminForm.roomPassword, 4, 'Room Password');
+
+  const isMyRoomsValid =
+    !validateMobileNumber(myRoomsPhone) &&
+    !validatePasswordPin(myRoomsPin, 4, 'Host PIN / Password') &&
+    !validateCaptchaAnswer(myRoomsCaptchaAnswer);
+
+  const isAdminOtpValid = !validateOtpCode(adminOtpCode, 4);
+  const isAdminNewPinValid = !validatePasswordPin(adminNewPin, 4, 'New PIN / Password');
+
+  const isStudentJoinValid =
+    !validateRequiredText(studentForm.roomCode, 'Room code is required.') &&
+    !validatePasswordPin(studentForm.roomPassword, 4, 'Room Password') &&
+    !validateRequiredText(studentForm.name, 'Full name is required.') &&
+    !validateMobileNumber(studentForm.mobile) &&
+    !validateBranch(studentForm.branch) &&
+    !validatePasswordPin(studentForm.password, 4, 'Personal Password / PIN') &&
+    !validateCaptchaAnswer(joinCaptchaAnswer);
+
   const handleAutoGenerateAiCode = () => {
     const code = generateRandomRoomCode();
     setAiForm((prev) => ({ ...prev, roomCode: code }));
+    setAiDetailsErrors((prev) => ({ ...prev, roomCode: '' }));
   };
 
   const handleAiDetailsSubmit = (e) => {
     e.preventDefault();
     setAiDetailsError('');
 
-    if (!aiForm.adminName.trim()) {
-      setAiDetailsError('Please enter your Host / Admin Name.');
-      return;
-    }
-    if (!aiForm.adminPhone.trim() || !/^\d{10}$/.test(aiForm.adminPhone.trim())) {
-      setAiDetailsError('Please enter a valid 10-digit Phone Number.');
-      return;
-    }
-    if (!aiForm.roomCode.trim()) {
-      setAiDetailsError('Please enter or auto-generate a Room Code.');
-      return;
-    }
-    if (!aiForm.roomPassword.trim()) {
-      setAiDetailsError('Please set a secret Room Password.');
+    const adminNameErr = validateRequiredText(aiForm.adminName, 'Host / Admin name is required.');
+    const adminPhoneErr = validateMobileNumber(aiForm.adminPhone);
+    const roomCodeErr = validateRequiredText(aiForm.roomCode, 'Room code is required.');
+    const roomPasswordErr = validatePasswordPin(aiForm.roomPassword, 4, 'Room Password');
+
+    if (adminNameErr || adminPhoneErr || roomCodeErr || roomPasswordErr) {
+      setAiDetailsErrors({
+        ...(adminNameErr ? { adminName: adminNameErr } : {}),
+        ...(adminPhoneErr ? { adminPhone: adminPhoneErr } : {}),
+        ...(roomCodeErr ? { roomCode: roomCodeErr } : {}),
+        ...(roomPasswordErr ? { roomPassword: roomPasswordErr } : {}),
+      });
+      const invalidOrder = [];
+      if (adminNameErr) invalidOrder.push('ai-admin-name');
+      if (adminPhoneErr) invalidOrder.push('ai-admin-phone');
+      if (roomCodeErr) invalidOrder.push('ai-room-code');
+      if (roomPasswordErr) invalidOrder.push('ai-room-password');
+      scrollToFirstError(invalidOrder);
       return;
     }
 
+    setAiDetailsErrors({});
     setStep('admin_ai_upload');
   };
 
@@ -524,6 +604,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     }
 
     setAiFiles(combined);
+    setAiUploadFileError('');
     e.target.value = '';
   };
 
@@ -548,10 +629,23 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   };
 
   const handleAiParseSubmit = async () => {
-    if (aiFiles.length === 0) {
-      setAiParseError('Please capture a photo or upload an image/PDF first.');
+    if (aiParsing) return;
+    const filesErr = aiFiles.length === 0
+      ? 'Please capture a photo or upload at least 1 image / PDF file.'
+      : '';
+    const captchaErr = validateCaptchaAnswer(adminAiCaptchaAnswer);
+
+    if (filesErr || captchaErr) {
+      if (filesErr) setAiUploadFileError(filesErr);
+      if (captchaErr) setAdminAiCaptchaError(captchaErr);
+      const invalidOrder = [];
+      if (filesErr) invalidOrder.push('admin-ai-upload-zone');
+      if (captchaErr) invalidOrder.push('admin-ai-captcha-input');
+      scrollToFirstError(invalidOrder);
       return;
     }
+
+    setAiUploadFileError('');
 
     const totalBytes = aiFiles.reduce((acc, f) => acc + f.size, 0);
     if (totalBytes > 15 * 1024 * 1024) {
@@ -1024,30 +1118,37 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const handleAutoGenerateCode = () => {
     const code = generateRandomRoomCode();
     setAdminForm((prev) => ({ ...prev, roomCode: code }));
+    setAdminCreateErrors((prev) => ({ ...prev, roomCode: '' }));
   };
 
   // ── Admin Create Room Submit ─────────────────────────────────────────────────
   const handleAdminSubmit = async (e) => {
     e.preventDefault();
+    if (adminLoading) return;
     setAdminError('');
 
-    if (!adminForm.adminName.trim()) {
-      setAdminError('Please enter your Admin Name.');
-      return;
-    }
-    if (!adminForm.adminPhone.trim() || !/^\d{10}$/.test(adminForm.adminPhone.trim())) {
-      setAdminError('Please enter a valid 10-digit Phone Number.');
-      return;
-    }
-    if (!adminForm.roomCode.trim()) {
-      setAdminError('Please enter or auto-generate a Room Code.');
-      return;
-    }
-    if (!adminForm.roomPassword.trim()) {
-      setAdminError('Please set a secret Room Password.');
+    const adminNameErr = validateRequiredText(adminForm.adminName, 'Host / Admin name is required.');
+    const adminPhoneErr = validateMobileNumber(adminForm.adminPhone);
+    const roomCodeErr = validateRequiredText(adminForm.roomCode, 'Room code is required.');
+    const roomPasswordErr = validatePasswordPin(adminForm.roomPassword, 4, 'Room Password');
+
+    if (adminNameErr || adminPhoneErr || roomCodeErr || roomPasswordErr) {
+      setAdminCreateErrors({
+        ...(adminNameErr ? { adminName: adminNameErr } : {}),
+        ...(adminPhoneErr ? { adminPhone: adminPhoneErr } : {}),
+        ...(roomCodeErr ? { roomCode: roomCodeErr } : {}),
+        ...(roomPasswordErr ? { roomPassword: roomPasswordErr } : {}),
+      });
+      const invalidOrder = [];
+      if (adminNameErr) invalidOrder.push('create-admin-name');
+      if (adminPhoneErr) invalidOrder.push('create-admin-phone');
+      if (roomCodeErr) invalidOrder.push('create-room-code');
+      if (roomPasswordErr) invalidOrder.push('create-room-password');
+      scrollToFirstError(invalidOrder);
       return;
     }
 
+    setAdminCreateErrors({});
     setAdminLoading(true);
     try {
       const code = adminForm.roomCode.trim().toUpperCase();
@@ -1136,18 +1237,30 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   // ── My Live Rooms (History Hub) Handlers ─────────────────────────────────────
   const handleMyRoomsSubmit = async (e) => {
     e.preventDefault();
+    if (myRoomsLoading || myRoomsLocked) return;
     setMyRoomsError('');
     setMyRoomsCaptchaError('');
 
-    const cleanPhone = myRoomsPhone.trim().replace(/\D/g, '').slice(-10);
-    if (!cleanPhone || !/^\d{10}$/.test(cleanPhone)) {
-      setMyRoomsError('Please enter a valid 10-digit registered phone number.');
+    const phoneErr = validateMobileNumber(myRoomsPhone);
+    const pinErr = validatePasswordPin(myRoomsPin, 4, 'Host PIN / Password');
+    const captchaErr = validateCaptchaAnswer(myRoomsCaptchaAnswer);
+
+    if (phoneErr || pinErr || captchaErr) {
+      setMyRoomsErrors({
+        ...(phoneErr ? { phone: phoneErr } : {}),
+        ...(pinErr ? { pin: pinErr } : {}),
+      });
+      if (captchaErr) setMyRoomsCaptchaError(captchaErr);
+      const invalidOrder = [];
+      if (phoneErr) invalidOrder.push('my-rooms-phone');
+      if (pinErr) invalidOrder.push('my-rooms-pin');
+      if (captchaErr) invalidOrder.push('my-rooms-captcha-input');
+      scrollToFirstError(invalidOrder);
       return;
     }
-    if (!myRoomsPin.trim()) {
-      setMyRoomsError('Please enter your secret Host PIN / Password.');
-      return;
-    }
+
+    setMyRoomsErrors({});
+    const cleanPhone = myRoomsPhone.trim();
 
     setMyRoomsLoading(true);
     try {
@@ -1185,11 +1298,13 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const handleStartAdminForgotPin = async (e) => {
     if (e) e.preventDefault();
     setMyRoomsError('');
-    const cleanPhone = myRoomsPhone.trim().replace(/\D/g, '').slice(-10);
-    if (!cleanPhone || !/^\d{10}$/.test(cleanPhone)) {
-      setMyRoomsError('Please enter your 10-digit registered phone number above first.');
+    const phoneErr = validateMobileNumber(myRoomsPhone);
+    if (phoneErr) {
+      setMyRoomsErrors((prev) => ({ ...prev, phone: 'Enter your 10-digit registered phone number first.' }));
+      scrollToFirstError(['my-rooms-phone']);
       return;
     }
+    const cleanPhone = myRoomsPhone.trim();
 
     setAdminOtpLoading(true);
     setAdminOtpError('');
@@ -1228,12 +1343,16 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
   const handleVerifyAdminOtp = async (e) => {
     if (e) e.preventDefault();
-    if (!/^\d{4}$/.test(adminOtpCode.trim())) {
-      setAdminOtpError('Please enter the 4-digit OTP code sent to your phone.');
+    if (adminOtpLoading) return;
+    const otpErr = validateOtpCode(adminOtpCode, 4);
+    if (otpErr) {
+      setAdminOtpFieldErrors((prev) => ({ ...prev, otp: otpErr }));
+      scrollToFirstError(['admin-forgot-otp-input']);
       return;
     }
 
-    const cleanPhone = myRoomsPhone.trim().replace(/\D/g, '').slice(-10);
+    const cleanPhone = myRoomsPhone.trim();
+    setAdminOtpFieldErrors({});
     setAdminOtpLoading(true);
     setAdminOtpError('');
     try {
@@ -1251,13 +1370,17 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
   const handleResetAdminPin = async (e) => {
     if (e) e.preventDefault();
-    const pin = adminNewPin.trim();
-    if (!pin || pin.length < 4) {
-      setAdminOtpError('New PIN / Password must be at least 4 characters or digits.');
+    if (adminOtpLoading) return;
+    const pinErr = validatePasswordPin(adminNewPin, 4, 'New PIN / Password');
+    if (pinErr) {
+      setAdminOtpFieldErrors((prev) => ({ ...prev, newPin: pinErr }));
+      scrollToFirstError(['admin-forgot-new-pin-input']);
       return;
     }
+    const pin = adminNewPin.trim();
 
-    const cleanPhone = myRoomsPhone.trim().replace(/\D/g, '').slice(-10);
+    const cleanPhone = myRoomsPhone.trim();
+    setAdminOtpFieldErrors({});
     setAdminOtpLoading(true);
     setAdminOtpError('');
     try {
@@ -1366,34 +1489,42 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   // ── Student Join Room Submit ─────────────────────────────────────────────────
   const handleStudentSubmit = async (e) => {
     e.preventDefault();
+    if (studentLoading || joinLocked) return;
     setStudentError('');
     setJoinCaptchaError('');
 
-    if (!studentForm.roomCode.trim()) {
-      setStudentError('Please enter the Room Code.');
-      return;
-    }
-    if (!studentForm.roomPassword.trim()) {
-      setStudentError('Please enter the Room Password.');
-      return;
-    }
-    if (!studentForm.name.trim()) {
-      setStudentError('Please enter your Full Name.');
-      return;
-    }
-    if (!studentForm.mobile.trim() || !/^\d{10}$/.test(studentForm.mobile.trim())) {
-      setStudentError('Please enter a valid 10-digit Mobile Number.');
-      return;
-    }
-    if (!studentForm.branch.trim()) {
-      setStudentError('Please select your Branch.');
-      return;
-    }
-    if (!studentForm.password.trim() || studentForm.password.trim().length < 4) {
-      setStudentError('Please create a 4-digit Password or PIN for your account.');
+    const roomCodeErr = validateRequiredText(studentForm.roomCode, 'Room code is required.');
+    const roomPasswordErr = validatePasswordPin(studentForm.roomPassword, 4, 'Room Password');
+    const nameErr = validateRequiredText(studentForm.name, 'Full name is required.');
+    const mobileErr = validateMobileNumber(studentForm.mobile);
+    const branchErr = validateBranch(studentForm.branch);
+    const passwordErr = validatePasswordPin(studentForm.password, 4, 'Personal Password / PIN');
+    const captchaErr = validateCaptchaAnswer(joinCaptchaAnswer);
+
+    if (roomCodeErr || roomPasswordErr || nameErr || mobileErr || branchErr || passwordErr || captchaErr) {
+      setStudentFieldErrors((prev) => ({
+        ...prev,
+        roomCode: roomCodeErr,
+        roomPassword: roomPasswordErr,
+        name: nameErr,
+        mobile: mobileErr,
+        branch: branchErr,
+        password: passwordErr,
+      }));
+      if (captchaErr) setJoinCaptchaError(captchaErr);
+      const invalidOrder = [];
+      if (roomCodeErr) invalidOrder.push('join-room-code');
+      if (roomPasswordErr) invalidOrder.push('join-room-password');
+      if (nameErr) invalidOrder.push('join-student-name');
+      if (mobileErr) invalidOrder.push('join-student-mobile');
+      if (branchErr) invalidOrder.push('join-student-branch');
+      if (passwordErr) invalidOrder.push('join-student-password');
+      if (captchaErr) invalidOrder.push('join-captcha-input');
+      scrollToFirstError(invalidOrder);
       return;
     }
 
+    setStudentFieldErrors({});
     setStudentLoading(true);
     try {
       const code = studentForm.roomCode.trim().toUpperCase();
@@ -1488,12 +1619,18 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
   // ── Student "Forgot PIN?" OTP Reset handlers ─────────────────────────────────
   const handleStudentForgotPin = async () => {
-    const mobile = studentForm.mobile.trim();
-    if (!mobile || !/^\d{10}$/.test(mobile)) {
+    const mobileErr = validateMobileNumber(studentForm.mobile);
+    if (mobileErr) {
+      setStudentFieldErrors((prev) => ({
+        ...prev,
+        mobile: 'Enter your 10-digit mobile number above first.',
+      }));
       setStudentPinResetError('Please enter your 10-digit mobile number in the form above first.');
       setStudentPinResetStep('send_otp');
+      scrollToFirstError(['join-student-mobile']);
       return;
     }
+    const mobile = studentForm.mobile.trim();
     setStudentPinResetLoading(true);
     setStudentPinResetError('');
     setStudentPinResetNotice('');
@@ -1513,10 +1650,13 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
   const handleStudentVerifyOtp = async () => {
     const mobile = studentForm.mobile.trim();
-    if (!studentPinResetOtp.trim()) {
-      setStudentPinResetError('Please enter the 4-digit OTP.');
+    const otpErr = validateOtpCode(studentPinResetOtp, 4);
+    if (otpErr) {
+      setStudentFieldErrors((prev) => ({ ...prev, resetOtp: otpErr }));
+      scrollToFirstError(['join-reset-otp-input']);
       return;
     }
+    setStudentFieldErrors((prev) => ({ ...prev, resetOtp: '' }));
     setStudentPinResetLoading(true);
     setStudentPinResetError('');
     try {
@@ -1533,10 +1673,13 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
   const handleStudentUpdatePin = async () => {
     const mobile = studentForm.mobile.trim();
-    if (!studentPinResetNewPin.trim() || studentPinResetNewPin.trim().length < 4) {
-      setStudentPinResetError('New PIN must be at least 4 characters.');
+    const pinErr = validatePasswordPin(studentPinResetNewPin, 4, 'New PIN');
+    if (pinErr) {
+      setStudentFieldErrors((prev) => ({ ...prev, resetNewPin: pinErr }));
+      scrollToFirstError(['join-reset-new-pin-input']);
       return;
     }
+    setStudentFieldErrors((prev) => ({ ...prev, resetNewPin: '' }));
     setStudentPinResetLoading(true);
     setStudentPinResetError('');
     try {
@@ -1561,6 +1704,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     <>
       <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div
+        ref={modalCardRef}
         className="modal-content room-modal-card max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
@@ -1583,7 +1727,7 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
           ) : (
             <div className="nav-placeholder" />
           )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <div className="room-modal-nav-actions">
             <button
               type="button"
               className="guidance-pill"
@@ -1690,22 +1834,36 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
             <form onSubmit={handleAiDetailsSubmit} className="room-form" noValidate>
               <div className="form-group">
-                <label className="form-label">Host / Admin Name</label>
+                <label className="form-label" htmlFor="ai-admin-name">
+                  Host / Admin Name <RequiredStar />
+                </label>
                 <input
+                  id="ai-admin-name"
                   type="text"
-                  className="form-input"
+                  className={`form-input${aiDetailsErrors.adminName ? ' form-input-error' : ''}`}
                   placeholder="e.g. Prof. R. K. Sharma"
                   value={aiForm.adminName}
-                  onChange={(e) => setAiForm({ ...aiForm, adminName: e.target.value })}
-                  autoFocus
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAiForm({ ...aiForm, adminName: val });
+                    setAiDetailsError('');
+                    if (aiDetailsErrors.adminName) {
+                      setAiDetailsErrors((prev) => ({
+                        ...prev,
+                        adminName: validateRequiredText(val, 'Host / Admin name is required.'),
+                      }));
+                    }
+                  }}
                 />
+                {aiDetailsErrors.adminName && <p className="form-error">{aiDetailsErrors.adminName}</p>}
               </div>
 
               <div className="form-group">
-                <label className="form-label">
+                <label className="form-label" htmlFor="ai-quiz-title">
                   Quiz / Room Title <span className="label-optional">(Optional)</span>
                 </label>
                 <input
+                  id="ai-quiz-title"
                   type="text"
                   className="form-input"
                   placeholder="e.g. Unit 3 Midterm Test, Python Assessment"
@@ -1715,20 +1873,37 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
               </div>
 
               <div className="form-group">
-                <label className="form-label">Admin Phone Number</label>
+                <label className="form-label" htmlFor="ai-admin-phone">
+                  Admin Phone Number <RequiredStar />
+                </label>
                 <input
+                  id="ai-admin-phone"
                   type="tel"
-                  className="form-input"
+                  inputMode="numeric"
+                  className={`form-input${aiDetailsErrors.adminPhone ? ' form-input-error' : ''}`}
                   placeholder="10-digit mobile number"
                   maxLength={10}
                   value={aiForm.adminPhone}
-                  onChange={(e) => setAiForm({ ...aiForm, adminPhone: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAiForm({ ...aiForm, adminPhone: val });
+                    setAiDetailsError('');
+                    if (aiDetailsErrors.adminPhone) {
+                      setAiDetailsErrors((prev) => ({
+                        ...prev,
+                        adminPhone: validateMobileNumber(val),
+                      }));
+                    }
+                  }}
                 />
+                {aiDetailsErrors.adminPhone && <p className="form-error">{aiDetailsErrors.adminPhone}</p>}
               </div>
 
               <div className="form-group">
                 <div className="label-with-action">
-                  <label className="form-label">Room Code</label>
+                  <label className="form-label" htmlFor="ai-room-code">
+                    Room Code <RequiredStar />
+                  </label>
                   <button
                     type="button"
                     className="auto-code-btn"
@@ -1738,24 +1913,50 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                   </button>
                 </div>
                 <input
+                  id="ai-room-code"
                   type="text"
-                  className="form-input code-input"
+                  className={`form-input code-input${aiDetailsErrors.roomCode ? ' form-input-error' : ''}`}
                   placeholder="e.g. QUIZ88"
                   maxLength={12}
                   value={aiForm.roomCode}
-                  onChange={(e) => setAiForm({ ...aiForm, roomCode: e.target.value.toUpperCase() })}
+                  onChange={(e) => {
+                    const val = e.target.value.toUpperCase();
+                    setAiForm({ ...aiForm, roomCode: val });
+                    setAiDetailsError('');
+                    if (aiDetailsErrors.roomCode) {
+                      setAiDetailsErrors((prev) => ({
+                        ...prev,
+                        roomCode: validateRequiredText(val, 'Room code is required.'),
+                      }));
+                    }
+                  }}
                 />
+                {aiDetailsErrors.roomCode && <p className="form-error">{aiDetailsErrors.roomCode}</p>}
               </div>
 
               <div className="form-group">
-                <label className="form-label">Set Room Password</label>
+                <label className="form-label" htmlFor="ai-room-password">
+                  Set Room Password <RequiredStar />
+                </label>
                 <input
+                  id="ai-room-password"
                   type="password"
-                  className="form-input"
-                  placeholder="Secret password for students to join"
+                  className={`form-input${aiDetailsErrors.roomPassword ? ' form-input-error' : ''}`}
+                  placeholder="Secret password (min 4 characters)"
                   value={aiForm.roomPassword}
-                  onChange={(e) => setAiForm({ ...aiForm, roomPassword: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAiForm({ ...aiForm, roomPassword: val });
+                    setAiDetailsError('');
+                    if (aiDetailsErrors.roomPassword) {
+                      setAiDetailsErrors((prev) => ({
+                        ...prev,
+                        roomPassword: validatePasswordPin(val, 4, 'Room Password'),
+                      }));
+                    }
+                  }}
                 />
+                {aiDetailsErrors.roomPassword && <p className="form-error">{aiDetailsErrors.roomPassword}</p>}
               </div>
 
               <div className="ai-actions-row">
@@ -1768,7 +1969,8 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 </button>
                 <button
                   type="submit"
-                  className="btn btn-primary"
+                  className={`btn btn-primary${!isAiDetailsValid ? ' btn-incomplete' : ''}`}
+                  aria-disabled={!isAiDetailsValid}
                 >
                   Next: Upload Question Paper →
                 </button>
@@ -1779,7 +1981,14 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
         {/* ── STEP: AI QUIZ UPLOAD SCREEN ── */}
         {step === 'admin_ai_upload' && (
-          <div className="room-form-view ai-upload-view">
+          <form
+            className="room-form-view ai-upload-view"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAiParseSubmit();
+            }}
+            noValidate
+          >
             <div className="room-modal-header">
               <span className="room-modal-icon">📸</span>
               <h2 className="room-modal-title">Upload Question Paper</h2>
@@ -1790,37 +1999,43 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
             {aiParseError && <div className="server-error" role="alert">⚠️ {aiParseError}</div>}
 
-            {/* Input method buttons */}
-            <div className="ai-input-methods">
-              {/* Native Camera Button */}
-              <label className="ai-method-btn ai-method-camera">
-                <span className="method-icon">📷</span>
-                <span className="method-title">Snap with Camera</span>
-                <span className="method-desc">Directly take photos of printed questions</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleAiFileSelect}
-                  style={{ display: 'none' }}
-                  disabled={aiParsing}
-                />
+            <div className="form-group" style={{ marginBottom: '0.75rem' }}>
+              <label className="form-label">
+                Question Paper / Photos <RequiredStar />
               </label>
+              {/* Input method buttons */}
+              <div id="admin-ai-upload-zone" className="ai-input-methods" tabIndex={-1}>
+                {/* Native Camera Button */}
+                <label className={`ai-method-btn ai-method-camera${aiUploadFileError ? ' form-upload-error' : ''}`}>
+                  <span className="method-icon">📷</span>
+                  <span className="method-title">Snap with Camera</span>
+                  <span className="method-desc">Directly take photos of printed questions</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleAiFileSelect}
+                    style={{ display: 'none' }}
+                    disabled={aiParsing}
+                  />
+                </label>
 
-              {/* File Picker Button */}
-              <label className="ai-method-btn ai-method-upload">
-                <span className="method-icon">📁</span>
-                <span className="method-title">Upload Image / PDF</span>
-                <span className="method-desc">Select from gallery, photos, or documents</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,application/pdf"
-                  multiple
-                  onChange={handleAiFileSelect}
-                  style={{ display: 'none' }}
-                  disabled={aiParsing}
-                />
-              </label>
+                {/* File Picker Button */}
+                <label className={`ai-method-btn ai-method-upload${aiUploadFileError ? ' form-upload-error' : ''}`}>
+                  <span className="method-icon">📁</span>
+                  <span className="method-title">Upload Image / PDF</span>
+                  <span className="method-desc">Select from gallery, photos, or documents</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    multiple
+                    onChange={handleAiFileSelect}
+                    style={{ display: 'none' }}
+                    disabled={aiParsing}
+                  />
+                </label>
+              </div>
+              {aiUploadFileError && <p className="form-error">{aiUploadFileError}</p>}
             </div>
 
             {/* Selected Files List & Summary */}
@@ -1901,17 +2116,17 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     ← Back
                   </button>
                   <button
-                    type="button"
-                    className="btn btn-primary ai-parse-submit-btn"
-                    onClick={handleAiParseSubmit}
-                    disabled={aiFiles.length === 0}
+                    type="submit"
+                    className={`btn btn-primary ai-parse-submit-btn${!isAiUploadValid ? ' btn-incomplete' : ''}`}
+                    disabled={aiParsing}
+                    aria-disabled={aiParsing || !isAiUploadValid}
                   >
                     ✨ Extract Questions
                   </button>
                 </div>
               </>
             )}
-          </div>
+          </form>
         )}
 
         {/* ── STEP: AI QUIZ REVIEW & EDIT SCREEN ── */}
@@ -2596,9 +2811,10 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
+                className={`btn btn-primary${!isAiReviewValid ? ' btn-incomplete' : ''}`}
                 onClick={handleAiConfirmAndCreate}
-                disabled={aiSaving || aiResult.questions.length === 0}
+                disabled={aiSaving}
+                aria-disabled={aiSaving || !isAiReviewValid}
               >
                 {aiSaving ? (
                   <><span className="btn-spinner" />Creating AI Room…</>
@@ -2625,22 +2841,36 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
             <form onSubmit={handleAdminSubmit} className="room-form" noValidate>
               <div className="form-group">
-                <label className="form-label">Host / Admin Name</label>
+                <label className="form-label" htmlFor="create-admin-name">
+                  Host / Admin Name <RequiredStar />
+                </label>
                 <input
+                  id="create-admin-name"
                   type="text"
-                  className="form-input"
+                  className={`form-input${adminCreateErrors.adminName ? ' form-input-error' : ''}`}
                   placeholder="e.g. Prof. R. K. Sharma"
                   value={adminForm.adminName}
-                  onChange={(e) => setAdminForm({ ...adminForm, adminName: e.target.value })}
-                  autoFocus
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAdminForm({ ...adminForm, adminName: val });
+                    setAdminError('');
+                    if (adminCreateErrors.adminName) {
+                      setAdminCreateErrors((prev) => ({
+                        ...prev,
+                        adminName: validateRequiredText(val, 'Host / Admin name is required.'),
+                      }));
+                    }
+                  }}
                 />
+                {adminCreateErrors.adminName && <p className="form-error">{adminCreateErrors.adminName}</p>}
               </div>
 
               <div className="form-group">
-                <label className="form-label">
+                <label className="form-label" htmlFor="create-quiz-title">
                   Quiz / Room Title <span className="label-optional">(Optional)</span>
                 </label>
                 <input
+                  id="create-quiz-title"
                   type="text"
                   className="form-input"
                   placeholder="e.g. Web Dev Weekly Quiz, Midterm Round"
@@ -2650,20 +2880,37 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
               </div>
 
               <div className="form-group">
-                <label className="form-label">Admin Phone Number</label>
+                <label className="form-label" htmlFor="create-admin-phone">
+                  Admin Phone Number <RequiredStar />
+                </label>
                 <input
+                  id="create-admin-phone"
                   type="tel"
-                  className="form-input"
+                  inputMode="numeric"
+                  className={`form-input${adminCreateErrors.adminPhone ? ' form-input-error' : ''}`}
                   placeholder="10-digit mobile number"
                   maxLength={10}
                   value={adminForm.adminPhone}
-                  onChange={(e) => setAdminForm({ ...adminForm, adminPhone: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAdminForm({ ...adminForm, adminPhone: val });
+                    setAdminError('');
+                    if (adminCreateErrors.adminPhone) {
+                      setAdminCreateErrors((prev) => ({
+                        ...prev,
+                        adminPhone: validateMobileNumber(val),
+                      }));
+                    }
+                  }}
                 />
+                {adminCreateErrors.adminPhone && <p className="form-error">{adminCreateErrors.adminPhone}</p>}
               </div>
 
               <div className="form-group">
                 <div className="label-with-action">
-                  <label className="form-label">Room Code</label>
+                  <label className="form-label" htmlFor="create-room-code">
+                    Room Code <RequiredStar />
+                  </label>
                   <button
                     type="button"
                     className="auto-code-btn"
@@ -2673,24 +2920,50 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                   </button>
                 </div>
                 <input
+                  id="create-room-code"
                   type="text"
-                  className="form-input code-input"
+                  className={`form-input code-input${adminCreateErrors.roomCode ? ' form-input-error' : ''}`}
                   placeholder="e.g. ROOM42"
                   maxLength={12}
                   value={adminForm.roomCode}
-                  onChange={(e) => setAdminForm({ ...adminForm, roomCode: e.target.value.toUpperCase() })}
+                  onChange={(e) => {
+                    const val = e.target.value.toUpperCase();
+                    setAdminForm({ ...adminForm, roomCode: val });
+                    setAdminError('');
+                    if (adminCreateErrors.roomCode) {
+                      setAdminCreateErrors((prev) => ({
+                        ...prev,
+                        roomCode: validateRequiredText(val, 'Room code is required.'),
+                      }));
+                    }
+                  }}
                 />
+                {adminCreateErrors.roomCode && <p className="form-error">{adminCreateErrors.roomCode}</p>}
               </div>
 
               <div className="form-group">
-                <label className="form-label">Set Room Password</label>
+                <label className="form-label" htmlFor="create-room-password">
+                  Set Room Password <RequiredStar />
+                </label>
                 <input
+                  id="create-room-password"
                   type="password"
-                  className="form-input"
-                  placeholder="Secret password for students to join"
+                  className={`form-input${adminCreateErrors.roomPassword ? ' form-input-error' : ''}`}
+                  placeholder="Secret password (min 4 characters)"
                   value={adminForm.roomPassword}
-                  onChange={(e) => setAdminForm({ ...adminForm, roomPassword: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAdminForm({ ...adminForm, roomPassword: val });
+                    setAdminError('');
+                    if (adminCreateErrors.roomPassword) {
+                      setAdminCreateErrors((prev) => ({
+                        ...prev,
+                        roomPassword: validatePasswordPin(val, 4, 'Room Password'),
+                      }));
+                    }
+                  }}
                 />
+                {adminCreateErrors.roomPassword && <p className="form-error">{adminCreateErrors.roomPassword}</p>}
               </div>
 
               {/* Quiz Progression Mode Setting */}
@@ -2824,8 +3097,9 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
               <button
                 type="submit"
-                className="btn btn-primary room-submit-btn"
+                className={`btn btn-primary room-submit-btn${!isAdminCreateValid ? ' btn-incomplete' : ''}`}
                 disabled={adminLoading}
+                aria-disabled={adminLoading || !isAdminCreateValid}
               >
                 {adminLoading ? (
                   <><span className="btn-spinner" />Creating Room…</>
@@ -2859,29 +3133,57 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
               )}
 
               <div className="form-group">
-                <label className="form-label">Admin Phone Number</label>
+                <label className="form-label" htmlFor="my-rooms-phone">
+                  Admin Phone Number <RequiredStar />
+                </label>
                 <input
+                  id="my-rooms-phone"
                   type="tel"
-                  className="form-input"
+                  inputMode="numeric"
+                  className={`form-input${myRoomsErrors.phone ? ' form-input-error' : ''}`}
                   placeholder="10-digit registered phone number"
                   maxLength={10}
                   value={myRoomsPhone}
-                  onChange={(e) => setMyRoomsPhone(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setMyRoomsPhone(val);
+                    setMyRoomsError('');
+                    if (myRoomsErrors.phone) {
+                      setMyRoomsErrors((prev) => ({
+                        ...prev,
+                        phone: validateMobileNumber(val),
+                      }));
+                    }
+                  }}
                   disabled={myRoomsLoading || myRoomsLocked}
-                  autoFocus
                 />
+                {myRoomsErrors.phone && <p className="form-error">{myRoomsErrors.phone}</p>}
               </div>
 
               <div className="form-group">
-                <label className="form-label">Host PIN / Room Password</label>
+                <label className="form-label" htmlFor="my-rooms-pin">
+                  Host PIN / Room Password <RequiredStar />
+                </label>
                 <input
+                  id="my-rooms-pin"
                   type="password"
-                  className="form-input"
+                  className={`form-input${myRoomsErrors.pin ? ' form-input-error' : ''}`}
                   placeholder="Your secret host PIN / room password"
                   value={myRoomsPin}
-                  onChange={(e) => setMyRoomsPin(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setMyRoomsPin(val);
+                    setMyRoomsError('');
+                    if (myRoomsErrors.pin) {
+                      setMyRoomsErrors((prev) => ({
+                        ...prev,
+                        pin: validatePasswordPin(val, 4, 'Host PIN / Password'),
+                      }));
+                    }
+                  }}
                   disabled={myRoomsLoading || myRoomsLocked}
                 />
+                {myRoomsErrors.pin && <p className="form-error">{myRoomsErrors.pin}</p>}
               </div>
 
               <div className="forgot-pin-row">
@@ -2909,8 +3211,9 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
               <button
                 type="submit"
-                className="btn btn-primary room-submit-btn"
+                className={`btn btn-primary room-submit-btn${!isMyRoomsValid ? ' btn-incomplete' : ''}`}
                 disabled={myRoomsLoading || myRoomsLocked}
+                aria-disabled={myRoomsLoading || myRoomsLocked || !isMyRoomsValid}
               >
                 {myRoomsLoading ? (
                   <><span className="btn-spinner" />Searching Sessions…</>
@@ -2944,19 +3247,30 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
             <form onSubmit={handleVerifyAdminOtp} className="room-form" noValidate>
               <div className="form-group">
-                <label className="form-label">Enter 4-Digit OTP Code</label>
+                <label className="form-label" htmlFor="admin-forgot-otp-input">
+                  Enter 4-Digit OTP Code <RequiredStar />
+                </label>
                 <input
+                  id="admin-forgot-otp-input"
                   type="text"
-                  className="form-input otp-input"
+                  inputMode="numeric"
+                  className={`form-input otp-input${adminOtpFieldErrors.otp ? ' form-input-error' : ''}`}
                   placeholder="• • • •"
                   maxLength={4}
                   value={adminOtpCode}
                   onChange={(e) => {
-                    setAdminOtpCode(e.target.value.replace(/\D/g, ''));
+                    const val = e.target.value.replace(/\D/g, '');
+                    setAdminOtpCode(val);
                     setAdminOtpError('');
+                    if (adminOtpFieldErrors.otp) {
+                      setAdminOtpFieldErrors((prev) => ({
+                        ...prev,
+                        otp: validateOtpCode(val, 4),
+                      }));
+                    }
                   }}
-                  autoFocus
                 />
+                {adminOtpFieldErrors.otp && <p className="form-error">{adminOtpFieldErrors.otp}</p>}
               </div>
 
               <div className="otp-resend-row" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2981,8 +3295,9 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 </button>
                 <button
                   type="submit"
-                  className="btn btn-primary"
-                  disabled={adminOtpLoading || adminOtpCode.length < 4}
+                  className={`btn btn-primary${!isAdminOtpValid ? ' btn-incomplete' : ''}`}
+                  disabled={adminOtpLoading}
+                  aria-disabled={adminOtpLoading || !isAdminOtpValid}
                 >
                   {adminOtpLoading ? <><span className="btn-spinner" />Verifying…</> : 'Verify OTP →'}
                 </button>
@@ -3006,18 +3321,28 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
             <form onSubmit={handleResetAdminPin} className="room-form" noValidate>
               <div className="form-group">
-                <label className="form-label">New Host PIN / Room Password</label>
+                <label className="form-label" htmlFor="admin-forgot-new-pin-input">
+                  New Host PIN / Room Password <RequiredStar />
+                </label>
                 <input
+                  id="admin-forgot-new-pin-input"
                   type="password"
-                  className="form-input"
+                  className={`form-input${adminOtpFieldErrors.newPin ? ' form-input-error' : ''}`}
                   placeholder="Enter new 4+ digit PIN / password"
                   value={adminNewPin}
                   onChange={(e) => {
-                    setAdminNewPin(e.target.value);
+                    const val = e.target.value;
+                    setAdminNewPin(val);
                     setAdminOtpError('');
+                    if (adminOtpFieldErrors.newPin) {
+                      setAdminOtpFieldErrors((prev) => ({
+                        ...prev,
+                        newPin: validatePasswordPin(val, 4, 'New PIN / Password'),
+                      }));
+                    }
                   }}
-                  autoFocus
                 />
+                {adminOtpFieldErrors.newPin && <p className="form-error">{adminOtpFieldErrors.newPin}</p>}
                 <span className="form-hint" style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem', display: 'block' }}>
                   This PIN will update and authenticate all rooms associated with your phone number.
                 </span>
@@ -3034,8 +3359,9 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 </button>
                 <button
                   type="submit"
-                  className="btn btn-primary"
-                  disabled={adminOtpLoading || adminNewPin.trim().length < 4}
+                  className={`btn btn-primary${!isAdminNewPinValid ? ' btn-incomplete' : ''}`}
+                  disabled={adminOtpLoading}
+                  aria-disabled={adminOtpLoading || !isAdminNewPinValid}
                 >
                   {adminOtpLoading ? <><span className="btn-spinner" />Updating PIN…</> : 'Save PIN & Load Rooms 🚀'}
                 </button>
@@ -3228,15 +3554,6 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
               <p className="room-modal-subtitle">
                 Enter Room Code &amp; Password provided by your host
               </p>
-              <button
-                type="button"
-                className="guidance-pill"
-                onClick={() => setShowGuide(true)}
-                title="View Live Quiz Room Instructions"
-                style={{ marginTop: '0.5rem' }}
-              >
-                ℹ️ Instructions
-              </button>
             </div>
 
             {studentError && (
@@ -3248,29 +3565,56 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
             <form onSubmit={handleStudentSubmit} className="room-form" noValidate>
               <div className="room-credentials-box">
                 <div className="form-group">
-                  <label className="form-label">Room Code</label>
+                  <label className="form-label" htmlFor="join-room-code">
+                    Room Code <RequiredStar />
+                  </label>
                   <input
+                    id="join-room-code"
                     type="text"
-                    className="form-input code-input"
+                    className={`form-input code-input${studentFieldErrors.roomCode ? ' form-input-error' : ''}`}
                     placeholder="e.g. ROOM42"
                     maxLength={12}
                     value={studentForm.roomCode}
-                    onChange={(e) => setStudentForm({ ...studentForm, roomCode: e.target.value.toUpperCase() })}
+                    onChange={(e) => {
+                      const val = e.target.value.toUpperCase();
+                      setStudentForm({ ...studentForm, roomCode: val });
+                      setStudentError('');
+                      if (studentFieldErrors.roomCode) {
+                        setStudentFieldErrors((prev) => ({
+                          ...prev,
+                          roomCode: validateRequiredText(val, 'Room code is required.'),
+                        }));
+                      }
+                    }}
                     disabled={studentLoading || joinLocked}
-                    autoFocus
                   />
+                  {studentFieldErrors.roomCode && <p className="form-error">{studentFieldErrors.roomCode}</p>}
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Room Password</label>
+                  <label className="form-label" htmlFor="join-room-password">
+                    Room Password <RequiredStar />
+                  </label>
                   <input
+                    id="join-room-password"
                     type="password"
-                    className="form-input"
-                    placeholder="Host room password"
+                    className={`form-input${studentFieldErrors.roomPassword ? ' form-input-error' : ''}`}
+                    placeholder="Host room password (min 4 chars)"
                     value={studentForm.roomPassword}
-                    onChange={(e) => setStudentForm({ ...studentForm, roomPassword: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStudentForm({ ...studentForm, roomPassword: val });
+                      setStudentError('');
+                      if (studentFieldErrors.roomPassword) {
+                        setStudentFieldErrors((prev) => ({
+                          ...prev,
+                          roomPassword: validatePasswordPin(val, 4, 'Room Password'),
+                        }));
+                      }
+                    }}
                     disabled={studentLoading || joinLocked}
                   />
+                  {studentFieldErrors.roomPassword && <p className="form-error">{studentFieldErrors.roomPassword}</p>}
                 </div>
               </div>
 
@@ -3278,56 +3622,117 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 <p className="section-divider-title">Your Student Profile</p>
 
                 <div className="form-group">
-                  <label className="form-label">Full Name</label>
+                  <label className="form-label" htmlFor="join-student-name">
+                    Full Name <RequiredStar />
+                  </label>
                   <input
+                    id="join-student-name"
                     type="text"
-                    className="form-input"
+                    className={`form-input${studentFieldErrors.name ? ' form-input-error' : ''}`}
                     placeholder="e.g. Ananya Sharma"
                     value={studentForm.name}
-                    onChange={(e) => setStudentForm({ ...studentForm, name: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStudentForm({ ...studentForm, name: val });
+                      setStudentError('');
+                      if (studentFieldErrors.name) {
+                        setStudentFieldErrors((prev) => ({
+                          ...prev,
+                          name: validateRequiredText(val, 'Full name is required.'),
+                        }));
+                      }
+                    }}
                     disabled={studentLoading || joinLocked}
                   />
+                  {studentFieldErrors.name && <p className="form-error">{studentFieldErrors.name}</p>}
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">10-Digit Mobile Number</label>
+                  <label className="form-label" htmlFor="join-student-mobile">
+                    10-Digit Mobile Number <RequiredStar />
+                  </label>
                   <input
+                    id="join-student-mobile"
                     type="tel"
-                    className="form-input"
+                    inputMode="numeric"
+                    className={`form-input${studentFieldErrors.mobile ? ' form-input-error' : ''}`}
                     placeholder="10-digit number"
                     maxLength={10}
                     value={studentForm.mobile}
-                    onChange={(e) => setStudentForm({ ...studentForm, mobile: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStudentForm({ ...studentForm, mobile: val });
+                      setStudentError('');
+                      if (studentFieldErrors.mobile) {
+                        setStudentFieldErrors((prev) => ({
+                          ...prev,
+                          mobile: validateMobileNumber(val),
+                        }));
+                      }
+                    }}
                     disabled={studentLoading || joinLocked}
                   />
+                  {studentFieldErrors.mobile && <p className="form-error">{studentFieldErrors.mobile}</p>}
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Branch</label>
+                  <label className="form-label" htmlFor="join-student-branch">
+                    Branch <RequiredStar />
+                  </label>
                   <select
-                    className="form-select"
+                    id="join-student-branch"
+                    className={`form-select${studentFieldErrors.branch ? ' form-input-error' : ''}`}
                     value={studentForm.branch}
-                    onChange={(e) => setStudentForm({ ...studentForm, branch: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStudentForm({ ...studentForm, branch: val });
+                      setStudentError('');
+                      if (studentFieldErrors.branch) {
+                        setStudentFieldErrors((prev) => ({
+                          ...prev,
+                          branch: validateBranch(val),
+                        }));
+                      }
+                    }}
                     disabled={studentLoading || joinLocked}
                   >
+                    <option value="">Select your branch</option>
                     {BRANCHES.map((b) => (
                       <option key={b} value={b}>{b}</option>
                     ))}
                   </select>
+                  {studentFieldErrors.branch && <p className="form-error">{studentFieldErrors.branch}</p>}
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Personal Password / PIN</label>
+                  <label className="form-label" htmlFor="join-student-password">
+                    Personal Password / PIN <RequiredStar />
+                  </label>
                   <input
+                    id="join-student-password"
                     type="password"
-                    className="form-input"
+                    className={`form-input${studentFieldErrors.password ? ' form-input-error' : ''}`}
                     placeholder="4+ character secret password/PIN"
                     maxLength={20}
                     value={studentForm.password}
-                    onChange={(e) => setStudentForm({ ...studentForm, password: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStudentForm({ ...studentForm, password: val });
+                      setStudentError('');
+                      if (studentFieldErrors.password) {
+                        setStudentFieldErrors((prev) => ({
+                          ...prev,
+                          password: validatePasswordPin(val, 4, 'Personal Password / PIN'),
+                        }));
+                      }
+                    }}
                     disabled={studentLoading || joinLocked}
                   />
-                  <p className="form-hint">Used to privately view your results in My Results.</p>
+                  {studentFieldErrors.password ? (
+                    <p className="form-error">{studentFieldErrors.password}</p>
+                  ) : (
+                    <p className="form-hint">Used to privately view your results in My Results.</p>
+                  )}
                   {/* Forgot PIN link */}
                   <button
                     type="button"
@@ -3393,21 +3798,43 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     {/* Step 2: Verify OTP */}
                     {studentPinResetStep === 'verify_otp' && (
                       <div className="pin-reset-step">
+                        <label className="form-label" htmlFor="join-reset-otp-input">
+                          4-Digit OTP <RequiredStar />
+                        </label>
                         <input
+                          id="join-reset-otp-input"
                           type="text"
-                          className="form-input"
+                          inputMode="numeric"
+                          className={`form-input${studentFieldErrors.resetOtp ? ' form-input-error' : ''}`}
                           placeholder="Enter 4-digit OTP"
                           maxLength={4}
                           value={studentPinResetOtp}
-                          onChange={(e) => setStudentPinResetOtp(e.target.value)}
-                          autoFocus
+                          onChange={(e) => {
+                            const val = e.target.value.replace(/\D/g, '');
+                            setStudentPinResetOtp(val);
+                            setStudentPinResetError('');
+                            if (studentFieldErrors.resetOtp) {
+                              setStudentFieldErrors((prev) => ({
+                                ...prev,
+                                resetOtp: validateOtpCode(val, 4),
+                              }));
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleStudentVerifyOtp();
+                            }
+                          }}
                         />
+                        {studentFieldErrors.resetOtp && <p className="form-error">{studentFieldErrors.resetOtp}</p>}
                         <div className="pin-reset-row">
                           <button
                             type="button"
-                            className="btn btn-primary pin-reset-action-btn"
+                            className={`btn btn-primary pin-reset-action-btn${validateOtpCode(studentPinResetOtp, 4) ? ' btn-incomplete' : ''}`}
                             onClick={handleStudentVerifyOtp}
                             disabled={studentPinResetLoading}
+                            aria-disabled={studentPinResetLoading || Boolean(validateOtpCode(studentPinResetOtp, 4))}
                           >
                             {studentPinResetLoading ? <><span className="btn-spinner" />Verifying…</> : 'Verify OTP'}
                           </button>
@@ -3426,20 +3853,41 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                     {/* Step 3: Set new PIN */}
                     {studentPinResetStep === 'new_pin' && (
                       <div className="pin-reset-step">
+                        <label className="form-label" htmlFor="join-reset-new-pin-input">
+                          New Password / PIN <RequiredStar />
+                        </label>
                         <input
+                          id="join-reset-new-pin-input"
                           type="password"
-                          className="form-input"
+                          className={`form-input${studentFieldErrors.resetNewPin ? ' form-input-error' : ''}`}
                           placeholder="New 4-digit PIN"
                           maxLength={20}
                           value={studentPinResetNewPin}
-                          onChange={(e) => setStudentPinResetNewPin(e.target.value)}
-                          autoFocus
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setStudentPinResetNewPin(val);
+                            setStudentPinResetError('');
+                            if (studentFieldErrors.resetNewPin) {
+                              setStudentFieldErrors((prev) => ({
+                                ...prev,
+                                resetNewPin: validatePasswordPin(val, 4, 'New PIN'),
+                              }));
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleStudentUpdatePin();
+                            }
+                          }}
                         />
+                        {studentFieldErrors.resetNewPin && <p className="form-error">{studentFieldErrors.resetNewPin}</p>}
                         <button
                           type="button"
-                          className="btn btn-primary pin-reset-action-btn"
+                          className={`btn btn-primary pin-reset-action-btn${validatePasswordPin(studentPinResetNewPin, 4, 'New PIN') ? ' btn-incomplete' : ''}`}
                           onClick={handleStudentUpdatePin}
                           disabled={studentPinResetLoading}
+                          aria-disabled={studentPinResetLoading || Boolean(validatePasswordPin(studentPinResetNewPin, 4, 'New PIN'))}
                         >
                           {studentPinResetLoading ? <><span className="btn-spinner" />Updating…</> : 'Update PIN & Continue'}
                         </button>
@@ -3470,8 +3918,9 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
               <button
                 type="submit"
-                className="btn btn-primary room-submit-btn"
+                className={`btn btn-primary room-submit-btn${!isStudentJoinValid ? ' btn-incomplete' : ''}`}
                 disabled={studentLoading || joinLocked}
+                aria-disabled={studentLoading || joinLocked || !isStudentJoinValid}
               >
                 {studentLoading ? (
                   <><span className="btn-spinner" />Verifying &amp; Joining…</>

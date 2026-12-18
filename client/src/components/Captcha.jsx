@@ -44,7 +44,7 @@ export default function Captcha({
   return (
     <div className="captcha-wrapper">
       <label className="form-label" htmlFor={`${idPrefix}-captcha-input`}>
-        Security Verification <span style={{ color: 'var(--danger)' }}>*</span>
+        Security Verification <span className="required-star" aria-hidden="true">*</span>
       </label>
 
       <div className="captcha-display-row">

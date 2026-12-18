@@ -3,7 +3,13 @@ import { getAdminStudents, getAdminStats, getLeaderboard, exportCSV, loginAdmin,
 import QrModal from '../components/QrModal';
 import ThemeToggle from '../components/ThemeToggle';
 import Captcha from '../components/Captcha';
+import RequiredStar from '../components/RequiredStar';
 import { useLockout } from '../utils/useLockout';
+import {
+  validatePasswordPin,
+  validateCaptchaAnswer,
+  scrollToFirstError,
+} from '../utils/formValidation';
 
 const STATUS_LABELS = {
   'in-progress': 'In Progress',
@@ -27,6 +33,7 @@ function formatTime(seconds) {
 // ── Password Gate ─────────────────────────────────────────────────────────────
 function PasswordGate({ onAuth }) {
   const [pwd, setPwd]       = useState('');
+  const [pwdFieldError, setPwdFieldError] = useState('');
   const [err, setErr]       = useState('');
   const [loading, setLoading] = useState(false);
   const [captchaId, setCaptchaId]       = useState('');
@@ -35,9 +42,25 @@ function PasswordGate({ onAuth }) {
   const [captchaRefresh, setCaptchaRefresh] = useState(0);
   const { isLocked, retryAfter, lockForSeconds, clearLockout } = useLockout('admin_login');
 
+  const isAdminGateValid =
+    !validatePasswordPin(pwd, 4, 'Admin Password') &&
+    !validateCaptchaAnswer(captchaAnswer);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!pwd.trim()) { setErr('Please enter the admin password.'); return; }
+    if (loading || isLocked) return;
+    const pwdErr = validatePasswordPin(pwd, 4, 'Admin Password');
+    const cErr = validateCaptchaAnswer(captchaAnswer);
+    if (pwdErr || cErr) {
+      if (pwdErr) setPwdFieldError(pwdErr);
+      if (cErr) setCaptchaError(cErr);
+      const invalidOrder = [];
+      if (pwdErr) invalidOrder.push('admin-gate-password');
+      if (cErr) invalidOrder.push('admin-captcha-input');
+      scrollToFirstError(invalidOrder);
+      return;
+    }
+    setPwdFieldError('');
     setLoading(true);
     setErr('');
     setCaptchaError('');
@@ -67,7 +90,7 @@ function PasswordGate({ onAuth }) {
       <div className="admin-gate-card">
         <h2 className="admin-gate-title">🔐 Admin Access</h2>
         <p className="admin-gate-subtitle">Enter the admin password to continue.</p>
-        <form onSubmit={handleSubmit} className="admin-gate-form">
+        <form onSubmit={handleSubmit} className="admin-gate-form" noValidate>
           {isLocked && (
             <div className="lockout-countdown-banner">
               <span className="lockout-icon">🔒</span>
@@ -75,16 +98,27 @@ function PasswordGate({ onAuth }) {
             </div>
           )}
           <div className="form-group">
-            <label className="form-label">Admin Password</label>
+            <label className="form-label" htmlFor="admin-gate-password">
+              Admin Password <RequiredStar />
+            </label>
             <input
+              id="admin-gate-password"
               type="password"
-              className="form-input"
+              className={`form-input${pwdFieldError ? ' form-input-error' : ''}`}
               value={pwd}
-              onChange={e => { setPwd(e.target.value); setErr(''); }}
+              onChange={e => {
+                const val = e.target.value;
+                setPwd(val);
+                setErr('');
+                if (pwdFieldError) {
+                  setPwdFieldError(validatePasswordPin(val, 4, 'Admin Password'));
+                }
+              }}
               placeholder="Enter admin password"
               disabled={loading || isLocked}
               autoFocus
             />
+            {pwdFieldError && <p className="form-error">{pwdFieldError}</p>}
           </div>
           <Captcha
             captchaId={captchaId}
@@ -100,8 +134,9 @@ function PasswordGate({ onAuth }) {
           {err && <p className="form-error">{err}</p>}
           <button
             type="submit"
-            className="btn btn-primary w-full"
+            className={`btn btn-primary w-full${!isAdminGateValid ? ' btn-incomplete' : ''}`}
             disabled={loading || isLocked}
+            aria-disabled={loading || isLocked || !isAdminGateValid}
           >
             {loading ? 'Verifying…' : 'Access Admin Panel'}
           </button>

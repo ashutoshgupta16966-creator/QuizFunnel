@@ -19,7 +19,17 @@ import RoomRoleModal from '../components/RoomRoleModal';
 import StudentAiPracticeModal from '../components/StudentAiPracticeModal';
 import GuidanceDrawer, { GUIDES } from '../components/GuidanceDrawer';
 import Captcha from '../components/Captcha';
+import RequiredStar from '../components/RequiredStar';
 import { useLockout } from '../utils/useLockout';
+import {
+  validateRequiredText,
+  validateMobileNumber,
+  validatePasswordPin,
+  validateBranch,
+  validateOtpCode,
+  validateCaptchaAnswer,
+  scrollToFirstError,
+} from '../utils/formValidation';
 
 function formatTimeMMSS(seconds) {
   if (!seconds && seconds !== 0) return '00:00';
@@ -59,6 +69,7 @@ export default function EntryForm() {
 
   // Auth Form state
   const [authForm, setAuthForm] = useState({ mobile: '', password: '' });
+  const [authFieldErrors, setAuthFieldErrors] = useState({});
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -66,6 +77,7 @@ export default function EntryForm() {
   const [resetMobile, setResetMobile] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [resetFieldErrors, setResetFieldErrors] = useState({});
   const [otpNotice, setOtpNotice] = useState('');
   const [resetError, setResetError] = useState('');
   const [resetLoading, setResetLoading] = useState(false);
@@ -317,21 +329,50 @@ export default function EntryForm() {
   }, [resendTimer]);
 
   // Registration validation
+  const validateField = (fieldName, value) => {
+    if (fieldName === 'name') return validateRequiredText(value, 'Full name is required.');
+    if (fieldName === 'mobile') return validateMobileNumber(value);
+    if (fieldName === 'branch') return validateBranch(value);
+    if (fieldName === 'password') return validatePasswordPin(value, 4, 'Password / PIN');
+    return '';
+  };
+
   const validate = () => {
     const e = {};
-    if (!form.name.trim())            e.name     = 'Full name is required.';
-    if (!/^\d{10}$/.test(form.mobile)) e.mobile   = 'Enter a valid 10-digit mobile number.';
-    if (!form.branch)                  e.branch   = 'Please select your branch.';
-    if (!form.password.trim() || form.password.trim().length < 4) {
-      e.password = 'Create a Password/PIN (at least 4 digits/characters).';
-    }
+    const nameErr = validateField('name', form.name);
+    const mobileErr = validateField('mobile', form.mobile);
+    const branchErr = validateField('branch', form.branch);
+    const passwordErr = validateField('password', form.password);
+    if (nameErr) e.name = nameErr;
+    if (mobileErr) e.mobile = mobileErr;
+    if (branchErr) e.branch = branchErr;
+    if (passwordErr) e.password = passwordErr;
     return e;
   };
+
+  const isRegValid =
+    !validateField('name', form.name) &&
+    !validateField('mobile', form.mobile) &&
+    !validateField('branch', form.branch) &&
+    !validateField('password', form.password) &&
+    !validateCaptchaAnswer(regCaptchaAnswer);
+
+  const isAuthValid =
+    !validateMobileNumber(authForm.mobile) &&
+    !validatePasswordPin(authForm.password, 4, 'Password / PIN') &&
+    !validateCaptchaAnswer(authCaptchaAnswer);
+
+  const isResetMobileValid = !validateMobileNumber(resetMobile);
+  const isResetOtpValid = !validateOtpCode(otpCode, 4);
+  const isResetPasswordValid = !validatePasswordPin(newPassword, 4, 'New Password / PIN');
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     setForm((prev) => ({ ...prev, [name]: value }));
-    if (errors[name]) setErrors((prev) => ({ ...prev, [name]: '' }));
+    if (errors[name]) {
+      const nextErr = validateField(name, value);
+      setErrors((prev) => ({ ...prev, [name]: nextErr }));
+    }
     setServerError('');
   };
 
@@ -386,8 +427,21 @@ export default function EntryForm() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading || regLocked) return;
     const errs = validate();
-    if (Object.keys(errs).length) { setErrors(errs); return; }
+    const captchaErr = validateCaptchaAnswer(regCaptchaAnswer);
+    if (Object.keys(errs).length || captchaErr) {
+      setErrors(errs);
+      if (captchaErr) setRegCaptchaError(captchaErr);
+      const invalidOrder = [];
+      if (errs.name) invalidOrder.push('name');
+      if (errs.mobile) invalidOrder.push('mobile');
+      if (errs.branch) invalidOrder.push('branch');
+      if (errs.password) invalidOrder.push('password');
+      if (captchaErr) invalidOrder.push('register-captcha-input');
+      scrollToFirstError(invalidOrder);
+      return;
+    }
     await executeRegistration(false);
   };
 
@@ -400,6 +454,8 @@ export default function EntryForm() {
   const handleOpenResultsModal = () => {
     setModalMode('auth');
     setAuthForm({ mobile: form.mobile || '', password: '' });
+    setAuthFieldErrors({});
+    setResetFieldErrors({});
     setSelectedAttemptDetail(null);
     setAuthError('');
     setAuthCaptchaError('');
@@ -410,12 +466,21 @@ export default function EntryForm() {
   // Submit Private Auth Form -> opens Attempt History Dashboard
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
-    if (!/^\d{10}$/.test(authForm.mobile)) {
-      setAuthError('Enter a valid 10-digit mobile number.');
-      return;
-    }
-    if (!authForm.password.trim()) {
-      setAuthError('Please enter your Password/PIN.');
+    if (authLoading || authLocked) return;
+    const mobileErr = validateMobileNumber(authForm.mobile);
+    const pwdErr = validatePasswordPin(authForm.password, 4, 'Password / PIN');
+    const captchaErr = validateCaptchaAnswer(authCaptchaAnswer);
+    if (mobileErr || pwdErr || captchaErr) {
+      setAuthFieldErrors({
+        ...(mobileErr ? { mobile: mobileErr } : {}),
+        ...(pwdErr ? { password: pwdErr } : {}),
+      });
+      if (captchaErr) setAuthCaptchaError(captchaErr);
+      const invalidOrder = [];
+      if (mobileErr) invalidOrder.push('results-auth-mobile');
+      if (pwdErr) invalidOrder.push('results-auth-password');
+      if (captchaErr) invalidOrder.push('results-auth-captcha-input');
+      scrollToFirstError(invalidOrder);
       return;
     }
 
@@ -547,8 +612,11 @@ export default function EntryForm() {
   // Step 1 & 2: Trigger SMS OTP
   const handleSendOtp = async (e) => {
     if (e) e.preventDefault();
-    if (!/^\d{10}$/.test(resetMobile)) {
-      setResetError('Please enter a valid 10-digit mobile number.');
+    if (resetLoading) return;
+    const mobileErr = validateMobileNumber(resetMobile);
+    if (mobileErr) {
+      setResetFieldErrors((prev) => ({ ...prev, mobile: mobileErr }));
+      scrollToFirstError(['reset-mobile-input']);
       return;
     }
 
@@ -560,6 +628,7 @@ export default function EntryForm() {
       const demoOtpMsg = res.data.demoOtp ? ` [Demo OTP: ${res.data.demoOtp}]` : '';
       setOtpNotice(`4-digit OTP sent to +91 ${resetMobile.trim()}.${demoOtpMsg}`);
       setResendTimer(30);
+      setResetFieldErrors({});
       setModalMode('reset_otp');
     } catch (err) {
       setResetError(err.response?.data?.error || 'Failed to send SMS OTP. Check mobile number.');
@@ -571,8 +640,11 @@ export default function EntryForm() {
   // Step 3 & 4: Verify SMS OTP
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
-    if (!/^\d{4}$/.test(otpCode.trim())) {
-      setResetError('Please enter the 4-digit OTP code sent to your mobile.');
+    if (resetLoading) return;
+    const otpErr = validateOtpCode(otpCode, 4);
+    if (otpErr) {
+      setResetFieldErrors((prev) => ({ ...prev, otp: otpErr }));
+      scrollToFirstError(['reset-otp-input']);
       return;
     }
 
@@ -583,6 +655,7 @@ export default function EntryForm() {
         mobile: resetMobile.trim(),
         otp: otpCode.trim(),
       });
+      setResetFieldErrors({});
       setModalMode('reset_new_password');
     } catch (err) {
       setResetError(err.response?.data?.error || 'Invalid OTP code. Please try again.');
@@ -594,8 +667,11 @@ export default function EntryForm() {
   // Step 5: Update Password & Auto-Login
   const handleUpdatePassword = async (e) => {
     e.preventDefault();
-    if (!newPassword.trim() || newPassword.trim().length < 4) {
-      setResetError('New password must be at least 4 characters or digits.');
+    if (resetLoading) return;
+    const pwdErr = validatePasswordPin(newPassword, 4, 'New Password / PIN');
+    if (pwdErr) {
+      setResetFieldErrors((prev) => ({ ...prev, newPassword: pwdErr }));
+      scrollToFirstError(['reset-new-password-input']);
       return;
     }
 
@@ -806,7 +882,9 @@ export default function EntryForm() {
         <form onSubmit={handleSubmit} noValidate>
           {/* Name */}
           <div className="form-group">
-            <label className="form-label" htmlFor="name">Full Name</label>
+            <label className="form-label" htmlFor="name">
+              Full Name <RequiredStar />
+            </label>
             <input
               id="name" name="name" type="text"
               className={`form-input${errors.name ? ' form-input-error' : ''}`}
@@ -821,7 +899,9 @@ export default function EntryForm() {
 
           {/* Mobile */}
           <div className="form-group">
-            <label className="form-label" htmlFor="mobile">Mobile Number</label>
+            <label className="form-label" htmlFor="mobile">
+              Mobile Number <RequiredStar />
+            </label>
             <input
               id="mobile" name="mobile" type="tel"
               className={`form-input${errors.mobile ? ' form-input-error' : ''}`}
@@ -837,7 +917,9 @@ export default function EntryForm() {
 
           {/* Branch */}
           <div className="form-group">
-            <label className="form-label" htmlFor="branch">Branch</label>
+            <label className="form-label" htmlFor="branch">
+              Branch <RequiredStar />
+            </label>
             <select
               id="branch" name="branch"
               className={`form-select${errors.branch ? ' form-input-error' : ''}`}
@@ -854,7 +936,9 @@ export default function EntryForm() {
 
           {/* Password / PIN Setup */}
           <div className="form-group">
-            <label className="form-label" htmlFor="password">Create Password / 4-Digit PIN</label>
+            <label className="form-label" htmlFor="password">
+              Create Password / 4-Digit PIN <RequiredStar />
+            </label>
             <input
               id="password" name="password" type="password"
               className={`form-input${errors.password ? ' form-input-error' : ''}`}
@@ -903,8 +987,9 @@ export default function EntryForm() {
           <button
             type="submit"
             id="start-quiz-btn"
-            className="btn btn-primary form-submit-btn"
+            className={`btn btn-primary form-submit-btn${!isRegValid ? ' btn-incomplete' : ''}`}
             disabled={loading || regLocked}
+            aria-disabled={loading || regLocked || !isRegValid}
           >
             {loading ? <><span className="btn-spinner" />Checking…</> : 'Start the Quiz →'}
           </button>
@@ -983,28 +1068,57 @@ export default function EntryForm() {
                   </p>
 
                   <div className="form-group">
-                    <label className="form-label">Registered Mobile Number</label>
+                    <label className="form-label" htmlFor="results-auth-mobile">
+                      Registered Mobile Number <RequiredStar />
+                    </label>
                     <input
+                      id="results-auth-mobile"
                       type="tel"
-                      className="form-input"
+                      className={`form-input${authFieldErrors.mobile ? ' form-input-error' : ''}`}
                       placeholder="10-digit mobile number"
                       value={authForm.mobile}
-                      onChange={(e) => setAuthForm({ ...authForm, mobile: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAuthForm({ ...authForm, mobile: val });
+                        setAuthError('');
+                        if (authFieldErrors.mobile) {
+                          setAuthFieldErrors((prev) => ({
+                            ...prev,
+                            mobile: validateMobileNumber(val),
+                          }));
+                        }
+                      }}
                       disabled={authLoading || authLocked}
                       maxLength={10}
+                      inputMode="numeric"
                     />
+                    {authFieldErrors.mobile && <p className="form-error">{authFieldErrors.mobile}</p>}
                   </div>
 
                   <div className="form-group">
-                    <label className="form-label">Password / PIN</label>
+                    <label className="form-label" htmlFor="results-auth-password">
+                      Password / PIN <RequiredStar />
+                    </label>
                     <input
+                      id="results-auth-password"
                       type="password"
-                      className="form-input"
+                      className={`form-input${authFieldErrors.password ? ' form-input-error' : ''}`}
                       placeholder="Enter your secret Password or PIN"
                       value={authForm.password}
-                      onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAuthForm({ ...authForm, password: val });
+                        setAuthError('');
+                        if (authFieldErrors.password) {
+                          setAuthFieldErrors((prev) => ({
+                            ...prev,
+                            password: validatePasswordPin(val, 4, 'Password / PIN'),
+                          }));
+                        }
+                      }}
                       disabled={authLoading || authLocked}
                     />
+                    {authFieldErrors.password && <p className="form-error">{authFieldErrors.password}</p>}
                   </div>
 
                   {authError && <div className="server-error" role="alert">{authError}</div>}
@@ -1029,8 +1143,9 @@ export default function EntryForm() {
 
                   <button
                     type="submit"
-                    className="btn btn-primary form-submit-btn"
+                    className={`btn btn-primary form-submit-btn${!isAuthValid ? ' btn-incomplete' : ''}`}
                     disabled={authLoading || authLocked}
+                    aria-disabled={authLoading || authLocked || !isAuthValid}
                   >
                     {authLoading ? <><span className="btn-spinner" />Authenticating…</> : 'View Attempt History →'}
                   </button>
@@ -1042,6 +1157,7 @@ export default function EntryForm() {
                       onClick={() => {
                         setResetMobile(authForm.mobile || '');
                         setResetError('');
+                        setResetFieldErrors({});
                         setOtpNotice('');
                         setModalMode('reset_mobile');
                       }}
@@ -1060,23 +1176,39 @@ export default function EntryForm() {
                   </p>
 
                   <div className="form-group">
-                    <label className="form-label">Registered Mobile Number</label>
+                    <label className="form-label" htmlFor="reset-mobile-input">
+                      Registered Mobile Number <RequiredStar />
+                    </label>
                     <input
+                      id="reset-mobile-input"
                       type="tel"
-                      className="form-input"
+                      className={`form-input${resetFieldErrors.mobile ? ' form-input-error' : ''}`}
                       placeholder="10-digit mobile number"
                       value={resetMobile}
-                      onChange={(e) => setResetMobile(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setResetMobile(val);
+                        setResetError('');
+                        if (resetFieldErrors.mobile) {
+                          setResetFieldErrors((prev) => ({
+                            ...prev,
+                            mobile: validateMobileNumber(val),
+                          }));
+                        }
+                      }}
                       maxLength={10}
+                      inputMode="numeric"
                     />
+                    {resetFieldErrors.mobile && <p className="form-error">{resetFieldErrors.mobile}</p>}
                   </div>
 
                   {resetError && <div className="server-error" role="alert">{resetError}</div>}
 
                   <button
                     type="submit"
-                    className="btn btn-primary form-submit-btn"
+                    className={`btn btn-primary form-submit-btn${!isResetMobileValid ? ' btn-incomplete' : ''}`}
                     disabled={resetLoading}
+                    aria-disabled={resetLoading || !isResetMobileValid}
                   >
                     {resetLoading ? <><span className="btn-spinner" />Sending OTP…</> : 'Send 4-Digit OTP via SMS →'}
                   </button>
@@ -1085,7 +1217,11 @@ export default function EntryForm() {
                     <button
                       type="button"
                       className="link-btn"
-                      onClick={() => setModalMode('auth')}
+                      onClick={() => {
+                        setResetFieldErrors({});
+                        setResetError('');
+                        setModalMode('auth');
+                      }}
                     >
                       ← Back to Results Login
                     </button>
@@ -1103,25 +1239,40 @@ export default function EntryForm() {
                   {otpNotice && <div className="form-success-banner">{otpNotice}</div>}
 
                   <div className="form-group">
-                    <label className="form-label">4-Digit SMS OTP</label>
+                    <label className="form-label" htmlFor="reset-otp-input">
+                      4-Digit SMS OTP <RequiredStar />
+                    </label>
                     <input
+                      id="reset-otp-input"
                       type="text"
-                      className="form-input otp-input"
+                      className={`form-input otp-input${resetFieldErrors.otp ? ' form-input-error' : ''}`}
                       placeholder="• • • •"
                       value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setOtpCode(val);
+                        setResetError('');
+                        if (resetFieldErrors.otp) {
+                          setResetFieldErrors((prev) => ({
+                            ...prev,
+                            otp: validateOtpCode(val, 4),
+                          }));
+                        }
+                      }}
                       maxLength={4}
                       inputMode="numeric"
                       autoFocus
                     />
+                    {resetFieldErrors.otp && <p className="form-error">{resetFieldErrors.otp}</p>}
                   </div>
 
                   {resetError && <div className="server-error" role="alert">{resetError}</div>}
 
                   <button
                     type="submit"
-                    className="btn btn-primary form-submit-btn"
+                    className={`btn btn-primary form-submit-btn${!isResetOtpValid ? ' btn-incomplete' : ''}`}
                     disabled={resetLoading}
+                    aria-disabled={resetLoading || !isResetOtpValid}
                   >
                     {resetLoading ? <><span className="btn-spinner" />Verifying…</> : 'Verify OTP →'}
                   </button>
@@ -1153,24 +1304,39 @@ export default function EntryForm() {
                   </p>
 
                   <div className="form-group">
-                    <label className="form-label">New Password / PIN</label>
+                    <label className="form-label" htmlFor="reset-new-password-input">
+                      New Password / PIN <RequiredStar />
+                    </label>
                     <input
+                      id="reset-new-password-input"
                       type="password"
-                      className="form-input"
+                      className={`form-input${resetFieldErrors.newPassword ? ' form-input-error' : ''}`}
                       placeholder="Enter new Password or PIN"
                       value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewPassword(val);
+                        setResetError('');
+                        if (resetFieldErrors.newPassword) {
+                          setResetFieldErrors((prev) => ({
+                            ...prev,
+                            newPassword: validatePasswordPin(val, 4, 'New Password / PIN'),
+                          }));
+                        }
+                      }}
                       maxLength={20}
                       autoFocus
                     />
+                    {resetFieldErrors.newPassword && <p className="form-error">{resetFieldErrors.newPassword}</p>}
                   </div>
 
                   {resetError && <div className="server-error" role="alert">{resetError}</div>}
 
                   <button
                     type="submit"
-                    className="btn btn-primary form-submit-btn"
+                    className={`btn btn-primary form-submit-btn${!isResetPasswordValid ? ' btn-incomplete' : ''}`}
                     disabled={resetLoading}
+                    aria-disabled={resetLoading || !isResetPasswordValid}
                   >
                     {resetLoading ? <><span className="btn-spinner" />Updating…</> : 'Update Password & View History →'}
                   </button>

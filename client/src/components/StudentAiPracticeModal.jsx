@@ -4,9 +4,16 @@ import ThemeToggle from './ThemeToggle';
 import GuidanceDrawer, { GUIDES } from './GuidanceDrawer';
 import AntiCheatModal from './AntiCheatModal';
 import Captcha from './Captcha';
+import RequiredStar from './RequiredStar';
 import { checkDirectAnswerCorrectness } from '../utils/scoringHelper';
 import { useTabSwitchMonitor, MAX_TAB_SWITCH_ALLOWED } from '../utils/antiCheat';
 import { calculateQuizStructure } from '../config';
+import {
+  validateRequiredText,
+  validateMobileNumber,
+  validateCaptchaAnswer,
+  scrollToFirstError,
+} from '../utils/formValidation';
 
 const MAX_TOTAL_SIZE = 15 * 1024 * 1024; // 15MB
 const MAX_IMAGES = 10;
@@ -236,6 +243,7 @@ export default function StudentAiPracticeModal({
   const [practiceCaptchaAnswer, setPracticeCaptchaAnswer] = useState('');
   const [practiceCaptchaError, setPracticeCaptchaError]   = useState('');
   const [practiceCaptchaRefresh, setPracticeCaptchaRefresh] = useState(0);
+  const [practiceErrors, setPracticeErrors] = useState({});
 
   // Lock scroll when modal is open and safely release when closed
   useEffect(() => {
@@ -287,6 +295,7 @@ export default function StudentAiPracticeModal({
       });
       setUploadError('');
       setPracticeCaptchaError('');
+      setPracticeErrors({});
     }
   }, [isOpen, reattemptData, homeFormData]);
 
@@ -406,6 +415,7 @@ export default function StudentAiPracticeModal({
     }
 
     setFiles(combined);
+    setPracticeErrors((prev) => ({ ...prev, files: '' }));
     // Reset file input value so same file can be re-selected if removed
     e.target.value = '';
   };
@@ -474,13 +484,43 @@ export default function StudentAiPracticeModal({
     }
   };
 
+  const isPracticeUploadValid =
+    !validateRequiredText(candidateName, 'Your name is required.') &&
+    !validateMobileNumber(candidateMobile) &&
+    files.length > 0 &&
+    !validateCaptchaAnswer(practiceCaptchaAnswer);
+
+  const isPracticePreviewValid =
+    !validateRequiredText(subject, 'Subject / Topic is required.') &&
+    questions.length > 0;
+
   // ── Digitize & Extract Questions with Gemini 3.x ─────────────────────────
   const handleStartExtraction = async () => {
-    if (!files.length) {
-      setUploadError('Please snap a photo or select at least 1 image / PDF document to begin.');
+    if (isParsing) return;
+    const nameErr = validateRequiredText(candidateName, 'Your name is required.');
+    const mobileErr = validateMobileNumber(candidateMobile);
+    const filesErr = !files.length
+      ? 'Please snap a photo or select at least 1 image / PDF file.'
+      : '';
+    const captchaErr = validateCaptchaAnswer(practiceCaptchaAnswer);
+
+    if (nameErr || mobileErr || filesErr || captchaErr) {
+      setPracticeErrors({
+        ...(nameErr ? { name: nameErr } : {}),
+        ...(mobileErr ? { mobile: mobileErr } : {}),
+        ...(filesErr ? { files: filesErr } : {}),
+      });
+      if (captchaErr) setPracticeCaptchaError(captchaErr);
+      const invalidOrder = [];
+      if (nameErr) invalidOrder.push('practice-candidate-name');
+      if (mobileErr) invalidOrder.push('practice-candidate-mobile');
+      if (filesErr) invalidOrder.push('practice-upload-zone');
+      if (captchaErr) invalidOrder.push('practice-captcha-input');
+      scrollToFirstError(invalidOrder);
       return;
     }
 
+    setPracticeErrors({});
     setUploadError('');
     setPracticeCaptchaError('');
     setIsParsing(true);
@@ -780,6 +820,13 @@ export default function StudentAiPracticeModal({
   // ── Launch Practice Quiz ──────────────────────────────────────────────────
   // Go to timer setup first so the user can set a custom countdown
   const handleStartPracticeQuiz = () => {
+    const subjectErr = validateRequiredText(subject, 'Subject / Topic is required.');
+    if (subjectErr) {
+      setPracticeErrors((prev) => ({ ...prev, subject: subjectErr }));
+      scrollToFirstError(['practice-subject-input']);
+      return;
+    }
+    if (questions.length === 0) return;
     setStep('timer_setup');
   };
 
@@ -972,7 +1019,7 @@ export default function StudentAiPracticeModal({
             <div className="nav-placeholder" />
           )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <div className="room-modal-nav-actions">
             <button
               type="button"
               className="guidance-pill"
@@ -996,7 +1043,14 @@ export default function StudentAiPracticeModal({
 
         {/* ── STEP 1: UPLOAD SCREEN (MIRRORING PROVEN ROOMROLEMODAL LAYOUT) ── */}
         {step === 'upload' && (
-          <div className="room-form-view ai-upload-view">
+          <form
+            className="room-form-view ai-upload-view"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleStartExtraction();
+            }}
+            noValidate
+          >
             <div className="room-modal-header">
               <span className="room-modal-icon">📸</span>
               <h2 className="room-modal-title">Self Practice: Upload Paper</h2>
@@ -1007,62 +1061,103 @@ export default function StudentAiPracticeModal({
 
             {uploadError && <div className="server-error" role="alert">⚠️ {uploadError}</div>}
 
-            {/* Candidate metadata optional fields for history saving */}
-            <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
+            {/* Candidate required details for persistent history saving */}
+            <div
+              className="form-group"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+                gap: '0.75rem',
+                marginBottom: '0.75rem',
+              }}
+            >
               <div>
-                <label className="form-label">Your Name</label>
+                <label className="form-label" htmlFor="practice-candidate-name">
+                  Your Name <RequiredStar />
+                </label>
                 <input
+                  id="practice-candidate-name"
                   type="text"
-                  className="form-input"
+                  className={`form-input${practiceErrors.name ? ' form-input-error' : ''}`}
                   placeholder="e.g. Rahul Verma"
                   value={candidateName}
-                  onChange={(e) => setCandidateName(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCandidateName(val);
+                    if (practiceErrors.name) {
+                      setPracticeErrors((prev) => ({
+                        ...prev,
+                        name: validateRequiredText(val, 'Your name is required.'),
+                      }));
+                    }
+                  }}
                 />
+                {practiceErrors.name && <p className="form-error">{practiceErrors.name}</p>}
               </div>
               <div>
-                <label className="form-label">Mobile Number</label>
+                <label className="form-label" htmlFor="practice-candidate-mobile">
+                  Mobile Number <RequiredStar />
+                </label>
                 <input
+                  id="practice-candidate-mobile"
                   type="tel"
-                  className="form-input"
+                  className={`form-input${practiceErrors.mobile ? ' form-input-error' : ''}`}
                   placeholder="10-digit number"
                   maxLength={10}
+                  inputMode="numeric"
                   value={candidateMobile}
-                  onChange={(e) => setCandidateMobile(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCandidateMobile(val);
+                    if (practiceErrors.mobile) {
+                      setPracticeErrors((prev) => ({
+                        ...prev,
+                        mobile: validateMobileNumber(val),
+                      }));
+                    }
+                  }}
                 />
+                {practiceErrors.mobile && <p className="form-error">{practiceErrors.mobile}</p>}
               </div>
             </div>
 
-            {/* Input method buttons */}
-            <div className="ai-input-methods">
-              {/* Native Camera Button */}
-              <label className="ai-method-btn ai-method-camera">
-                <span className="method-icon">📷</span>
-                <span className="method-title">Snap with Camera</span>
-                <span className="method-desc">Directly take photos of printed questions</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleFileSelect}
-                  style={{ display: 'none' }}
-                  disabled={isParsing}
-                />
+            <div className="form-group" style={{ marginBottom: '0.75rem' }}>
+              <label className="form-label">
+                Question Paper / Photos <RequiredStar />
               </label>
+              {/* Input method buttons */}
+              <div id="practice-upload-zone" className="ai-input-methods" tabIndex={-1}>
+                {/* Native Camera Button */}
+                <label className={`ai-method-btn ai-method-camera${practiceErrors.files ? ' form-upload-error' : ''}`}>
+                  <span className="method-icon">📷</span>
+                  <span className="method-title">Snap with Camera</span>
+                  <span className="method-desc">Directly take photos of printed questions</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleFileSelect}
+                    style={{ display: 'none' }}
+                    disabled={isParsing}
+                  />
+                </label>
 
-              {/* File Picker Button */}
-              <label className="ai-method-btn ai-method-upload">
-                <span className="method-icon">📁</span>
-                <span className="method-title">Upload Image / PDF</span>
-                <span className="method-desc">Select from gallery, photos, or documents</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/jpg,application/pdf"
-                  multiple
-                  onChange={handleFileSelect}
-                  style={{ display: 'none' }}
-                  disabled={isParsing}
-                />
-              </label>
+                {/* File Picker Button */}
+                <label className={`ai-method-btn ai-method-upload${practiceErrors.files ? ' form-upload-error' : ''}`}>
+                  <span className="method-icon">📁</span>
+                  <span className="method-title">Upload Image / PDF</span>
+                  <span className="method-desc">Select from gallery, photos, or documents</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/jpg,application/pdf"
+                    multiple
+                    onChange={handleFileSelect}
+                    style={{ display: 'none' }}
+                    disabled={isParsing}
+                  />
+                </label>
+              </div>
+              {practiceErrors.files && <p className="form-error">{practiceErrors.files}</p>}
             </div>
 
             {/* Selected Files List & Summary */}
@@ -1143,17 +1238,17 @@ export default function StudentAiPracticeModal({
                     Cancel
                   </button>
                   <button
-                    type="button"
-                    className="btn btn-primary ai-parse-submit-btn"
-                    onClick={handleStartExtraction}
-                    disabled={files.length === 0}
+                    type="submit"
+                    className={`btn btn-primary ai-parse-submit-btn${!isPracticeUploadValid ? ' btn-incomplete' : ''}`}
+                    disabled={isParsing}
+                    aria-disabled={isParsing || !isPracticeUploadValid}
                   >
                     ✨ Extract Questions
                   </button>
                 </div>
               </>
             )}
-          </div>
+          </form>
         )}
 
         {/* ── STEP 2: MASKED SETUP REVIEW SCREEN (ZERO SPOILERS) ── */}
@@ -1170,14 +1265,27 @@ export default function StudentAiPracticeModal({
             {/* Metadata Fields: Subject & Unit */}
             <div className="ai-meta-editor-card">
               <div className="ai-meta-field">
-                <label className="form-label">Subject / Topic</label>
+                <label className="form-label" htmlFor="practice-subject-input">
+                  Subject / Topic <RequiredStar />
+                </label>
                 <input
+                  id="practice-subject-input"
                   type="text"
-                  className="form-input"
+                  className={`form-input${practiceErrors.subject ? ' form-input-error' : ''}`}
                   placeholder="e.g. Operating Systems"
                   value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSubject(val);
+                    if (practiceErrors.subject) {
+                      setPracticeErrors((prev) => ({
+                        ...prev,
+                        subject: validateRequiredText(val, 'Subject / Topic is required.'),
+                      }));
+                    }
+                  }}
                 />
+                {practiceErrors.subject && <p className="form-error">{practiceErrors.subject}</p>}
               </div>
               <div className="ai-meta-field">
                 <label className="form-label">Unit / Chapter</label>
@@ -1595,9 +1703,10 @@ export default function StudentAiPracticeModal({
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
+                className={`btn btn-primary${!isPracticePreviewValid ? ' btn-incomplete' : ''}`}
                 onClick={handleStartPracticeQuiz}
                 disabled={questions.length === 0}
+                aria-disabled={questions.length === 0 || !isPracticePreviewValid}
               >
                 🚀 Start Practice Test ({questions.length} Qs)
               </button>
