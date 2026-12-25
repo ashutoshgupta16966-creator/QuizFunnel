@@ -1,7 +1,7 @@
 /**
  * LEVEL CONFIGURATION — Single source of truth.
  * Change timers, cutoffs, and question counts here.
- * Keep this in sync with client/src/config.js.
+ * Keep this in sync with frontend/src/config.js.
  */
 
 /**

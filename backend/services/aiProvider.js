@@ -1,21 +1,12 @@
 /**
  * aiProvider.js
- * Unified AI service implementing Claude-first priority with strict 8-second timeout
- * and fast, zero-delay fallback to Google Gemini.
+ * Unified AI service with ordered fallback routing and strict 25-second timeout per model.
  *
- * Features:
- * 1. Strict Timeout Enforcement:
- *    - Uses native AbortController to strictly terminate Claude requests at 8 seconds
- *      (preventing 15-20s hangs).
- * 2. Zero-Delay Fast Path:
- *    - If ANTHROPIC_API_KEY is missing or inactive, Claude attempts are skipped in 0ms,
- *      routing directly to Gemini with zero delay.
- * 3. Fallback Ladder:
- *    - Claude Sonnet -> Claude Opus -> Claude Haiku -> Gemini Flash (2.5 -> 2.0 -> 1.5).
- * 4. Duplicate Retry Elimination:
- *    - Exactly 1 attempt per model with no redundant duplicate calls.
- * 5. Full Metrics & Latency Logging:
- *    - Logs precise timings (ms) and status (SUCCESS / TIMEOUT / ERROR) for transparency.
+ * Model routing chain (exact order):
+ * 1. gemini-3.8-flash (Primary - fast & low cost)
+ * 2. gemini-3.6-flash (Fallback 1)
+ * 3. claude-fable-5   (Fallback 2)
+ * 4. claude-sonnet-5  (Fallback 3 - final backup)
  */
 
 const { extractTextFromPdfBuffer, parseQuestionsFromRawText } = require('./pdfExtractionService');
@@ -28,21 +19,38 @@ try {
   console.warn('[AI Provider]: @google/genai package not found:', e.message);
 }
 
-const CLAUDE_MODELS = [
-  'claude-3-7-sonnet-20250219',
-  'claude-3-5-sonnet-20241022',
-  'claude-3-opus-20240229',
-  'claude-3-5-haiku-20241022',
-];
-
 const GEMINI_MODELS = [
-  'gemini-2.0-flash',
-  'gemini-1.5-flash',
-  'gemini-1.5-pro',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
 ];
 
-const CLAUDE_TIMEOUT_MS = 8000; // 8 seconds for text-only calls
-const CLAUDE_MULTIMODAL_TIMEOUT_MS = 25000; // 25 seconds for multimodal/PDF vision calls
+const CLAUDE_MODELS = [
+  'claude-fable-5',
+  'claude-sonnet-5',
+];
+
+const MODEL_CHAIN = [
+  { provider: 'gemini', model: 'gemini-3.8-flash' },
+  { provider: 'gemini', model: 'gemini-3.6-flash' },
+  { provider: 'claude', model: 'claude-fable-5' },
+  { provider: 'claude', model: 'claude-sonnet-5' },
+];
+
+const MODEL_TIMEOUT_MS = 25000; // 25 seconds per model call
+const CLAUDE_TIMEOUT_MS = MODEL_TIMEOUT_MS;
+const CLAUDE_MULTIMODAL_TIMEOUT_MS = MODEL_TIMEOUT_MS;
+
+function isRetryableAuthError(errMsg) {
+  return Boolean(errMsg && /unauthorized|invalid api key|credit balance|authentication/i.test(errMsg));
+}
+
+function hasValidGeminiKey() {
+  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'your_google_gemini_api_key_here');
+}
+
+function hasValidClaudeKey() {
+  return Boolean(process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY !== 'your_anthropic_api_key_here');
+}
 
 function cleanJsonCodeblock(rawText) {
   let cleaned = (rawText || '').trim();
@@ -153,9 +161,9 @@ async function callClaude({ model, systemPrompt, prompt, maxTokens = 2048, conte
 }
 
 /**
- * Executes a Gemini request using the official Google GenAI SDK.
+ * Executes a Gemini request using the official Google GenAI SDK with a strict 25s timeout.
  */
-async function callGemini({ model, prompt, inlineParts = [], jsonMode = false }) {
+async function callGemini({ model, prompt, systemPrompt, inlineParts = [], jsonMode = false, timeoutMs = MODEL_TIMEOUT_MS }) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'your_google_gemini_api_key_here') {
     console.warn(`[AI Provider]: Skipping Gemini model "${model}" — GEMINI_API_KEY not configured or is placeholder.`);
@@ -166,31 +174,54 @@ async function callGemini({ model, prompt, inlineParts = [], jsonMode = false })
     return { success: false, error: '@google/genai SDK not available' };
   }
 
+  const effectiveTimeout = timeoutMs || MODEL_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timeoutId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => {
+      controller.abort();
+      const timeoutErr = new Error(`Timed out after ${effectiveTimeout}ms`);
+      timeoutErr.name = 'AbortError';
+      reject(timeoutErr);
+    }, effectiveTimeout);
+  });
+
   const t0 = Date.now();
   try {
     const ai = new GoogleGenAI({ apiKey });
     const contents = inlineParts.length > 0 ? [...inlineParts, prompt] : prompt;
+    const config = {};
+    if (jsonMode) config.responseMimeType = 'application/json';
+    if (systemPrompt) config.systemInstruction = systemPrompt;
+    config.abortSignal = controller.signal;
+
+    const invoke = async (reqConfig) => ai.models.generateContent({
+      model,
+      contents,
+      ...(Object.keys(reqConfig).length > 0 ? { config: reqConfig } : {}),
+    });
+
+    const raceWithTimeout = (promise) => {
+      promise.catch(() => {}); // prevent unhandled rejection if timeout wins
+      return Promise.race([promise, timeoutPromise]);
+    };
 
     let response;
     try {
-      if (jsonMode) {
-        response = await ai.models.generateContent({
-          model,
-          contents,
-          config: { responseMimeType: 'application/json' },
-        });
-      } else {
-        response = await ai.models.generateContent({
-          model,
-          contents,
-        });
-      }
+      response = await raceWithTimeout(invoke(config));
     } catch (cfgErr) {
-      // Fallback without json config if model does not support it
-      response = await ai.models.generateContent({
-        model,
-        contents,
-      });
+      const msg = String(cfgErr?.message || '');
+      const isTimeoutOrHttp =
+        cfgErr?.name === 'AbortError' ||
+        /timed out|abort|429|rate limit|quota|5\d\d|unauthorized|api key/i.test(msg);
+      if (isTimeoutOrHttp || !jsonMode) {
+        throw cfgErr;
+      }
+      // Retry once without responseMimeType only if model rejects JSON config
+      const fallbackConfig = {};
+      if (systemPrompt) fallbackConfig.systemInstruction = systemPrompt;
+      fallbackConfig.abortSignal = controller.signal;
+      response = await raceWithTimeout(invoke(fallbackConfig));
     }
 
     const rawText = response.text || (response.candidates && response.candidates[0]?.content?.parts[0]?.text) || '';
@@ -203,83 +234,70 @@ async function callGemini({ model, prompt, inlineParts = [], jsonMode = false })
     return { success: false, elapsed, error: 'Empty response returned from Gemini' };
   } catch (err) {
     const elapsed = Date.now() - t0;
+    const isTimeout = err.name === 'AbortError' || err.code === 20;
+    if (isTimeout) {
+      console.warn(`[AI Provider]: Gemini model "${model}" TIMED OUT after ${elapsed}ms (limit: ${effectiveTimeout}ms). Falling back...`);
+      return { success: false, timedOut: true, elapsed, error: `Timed out after ${effectiveTimeout}ms` };
+    }
     console.warn(`[AI Provider]: Gemini model "${model}" failed after ${elapsed}ms: ${err.message}`);
     return { success: false, elapsed, error: err.message };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
 /**
- * Text Generation Fallback Runner (Claude-first -> Gemini).
- *
- * @param {Object} options
- * @param {string} options.prompt - Prompt string
- * @param {string} [options.systemPrompt] - System instructions
- * @param {boolean} [options.jsonMode] - Request JSON output
- * @param {Function} [options.validate] - Optional validation function (text) => boolean
- * @returns {Promise<{ text: string, modelUsed: string, provider: 'claude'|'gemini', elapsed: number }>}
+ * Text Generation Fallback Runner following MODEL_CHAIN order:
+ * 1. gemini-3.8-flash -> 2. gemini-3.6-flash -> 3. claude-fable-5 -> 4. claude-sonnet-5
  */
 async function generateTextWithFallback({ prompt, systemPrompt, jsonMode = false, validate = null }) {
-  const hasClaudeKey = Boolean(process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY !== 'your_anthropic_api_key_here');
-
-  // 1. Try Claude models first (if API key configured)
-  if (hasClaudeKey) {
-    for (const model of CLAUDE_MODELS) {
-      console.log(`[AI Provider]: Attempting Claude-first with model "${model}" (timeout: ${CLAUDE_TIMEOUT_MS}ms)...`);
-      const claudeRes = await callClaude({ model, systemPrompt, prompt });
-      if (claudeRes.success && claudeRes.text) {
-        if (!validate || validate(claudeRes.text)) {
-          return {
-            text: claudeRes.text,
-            modelUsed: model,
-            provider: 'claude',
-            elapsed: claudeRes.elapsed,
-          };
-        }
-        console.warn(`[AI Provider]: Claude model "${model}" output failed validation. Trying next fallback...`);
-      }
-      // If unauthorized or bad key, avoid wasting time on other Claude models
-      if (claudeRes.error && /unauthorized|invalid api key|credit balance/i.test(claudeRes.error)) {
-        console.warn(`[AI Provider]: Claude authentication/credit error (${claudeRes.error}). Skipping remaining Claude models.`);
-        break;
-      }
-    }
-  } else {
-    console.log('[AI Provider]: Fast-path: No ANTHROPIC_API_KEY detected. Direct zero-delay fallback to Gemini.');
+  const skipProviders = new Set();
+  if (!hasValidGeminiKey()) {
+    console.warn('[AI Provider]: GEMINI_API_KEY not configured. Skipping Gemini models.');
+    skipProviders.add('gemini');
+  }
+  if (!hasValidClaudeKey()) {
+    console.warn('[AI Provider]: ANTHROPIC_API_KEY not configured. Skipping Claude models.');
+    skipProviders.add('claude');
   }
 
-  // 2. Fall back to Gemini models
-  for (const model of GEMINI_MODELS) {
-    console.log(`[AI Provider]: Attempting Gemini fallback with model "${model}"...`);
-    const geminiRes = await callGemini({ model, prompt, jsonMode });
-    if (geminiRes.success && geminiRes.text) {
-      if (!validate || validate(geminiRes.text)) {
+  for (const { provider, model } of MODEL_CHAIN) {
+    if (skipProviders.has(provider)) continue;
+
+    console.log(`[AI Provider]: Attempting ${provider} model "${model}" (timeout: ${MODEL_TIMEOUT_MS}ms)...`);
+    const res = provider === 'gemini'
+      ? await callGemini({ model, prompt, systemPrompt, jsonMode, timeoutMs: MODEL_TIMEOUT_MS })
+      : await callClaude({ model, systemPrompt, prompt, timeoutMs: MODEL_TIMEOUT_MS });
+
+    if (res.success && res.text) {
+      if (!validate || validate(res.text)) {
+        console.log(`[AI Provider]: Request answered by "${model}" (${provider}) in ${res.elapsed}ms.`);
         return {
-          text: geminiRes.text,
+          text: res.text,
           modelUsed: model,
-          provider: 'gemini',
-          elapsed: geminiRes.elapsed,
+          provider,
+          elapsed: res.elapsed,
         };
       }
-      console.warn(`[AI Provider]: Gemini model "${model}" output failed validation. Trying next fallback...`);
+      console.warn(`[AI Provider]: Model "${model}" (${provider}) output failed validation. Falling back...`);
+    }
+
+    if (isRetryableAuthError(res.error)) {
+      console.warn(`[AI Provider]: ${provider} authentication/credit error (${res.error}). Skipping remaining ${provider} models.`);
+      skipProviders.add(provider);
     }
   }
 
-  throw new Error('All AI models (Claude and Gemini fallbacks) failed to generate response.');
+  throw new Error('All AI models in the fallback chain failed to generate a response.');
 }
 
 /**
- * Multimodal Document Extraction Fallback Runner (Claude-first -> Gemini).
- *
- * @param {Object} options
- * @param {Array} options.files - Multer files array (image/jpeg, image/png, application/pdf)
- * @param {Array} options.inlineParts - Formatted Gemini inlineData parts
- * @param {string} options.promptText - Full prompt instructions
- * @param {Function} [options.validate] - Optional validation function (text) => boolean
- * @returns {Promise<{ text: string, modelUsed: string, provider: 'claude'|'gemini' }>}
+ * Multimodal Document Extraction Fallback Runner following MODEL_CHAIN order:
+ * 1. gemini-3.8-flash -> 2. gemini-3.6-flash -> 3. claude-fable-5 -> 4. claude-sonnet-5
  */
 async function generateMultimodalWithFallback({ files, inlineParts, promptText, validate = null }) {
-  const hasClaudeKey = Boolean(process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY !== 'your_anthropic_api_key_here');
-  const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'your_google_gemini_api_key_here');
+  const hasGeminiKey = hasValidGeminiKey();
+  const hasClaudeKey = hasValidClaudeKey();
 
   // Eagerly extract raw text from any uploaded PDF documents
   let extractedPdfText = '';
@@ -300,10 +318,11 @@ async function generateMultimodalWithFallback({ files, inlineParts, promptText, 
     }
   }
 
-  // 1. Try Claude Multimodal Vision (if API key configured)
+  // Prepare Claude content blocks once if Claude key is configured and files exist
+  let claudeContentBlocks = null;
   if (hasClaudeKey && Array.isArray(files) && files.length > 0) {
     try {
-      const contentBlocks = [];
+      claudeContentBlocks = [];
       for (const f of files) {
         let b64 = '';
         if (f.buffer && Buffer.isBuffer(f.buffer)) {
@@ -321,7 +340,7 @@ async function generateMultimodalWithFallback({ files, inlineParts, promptText, 
         const mime = rawMime === 'image/jpg' ? 'image/jpeg' : (rawMime || 'image/jpeg');
 
         if (mime === 'application/pdf') {
-          contentBlocks.push({
+          claudeContentBlocks.push({
             type: 'document',
             source: {
               type: 'base64',
@@ -330,7 +349,7 @@ async function generateMultimodalWithFallback({ files, inlineParts, promptText, 
             },
           });
         } else {
-          contentBlocks.push({
+          claudeContentBlocks.push({
             type: 'image',
             source: {
               type: 'base64',
@@ -340,61 +359,61 @@ async function generateMultimodalWithFallback({ files, inlineParts, promptText, 
           });
         }
       }
-      contentBlocks.push({ type: 'text', text: promptText });
-
-      for (const model of CLAUDE_MODELS) {
-        console.log(`[AI Provider]: Attempting Claude multimodal extraction with "${model}" (timeout: ${CLAUDE_MULTIMODAL_TIMEOUT_MS}ms)...`);
-        const res = await callClaude({
-          model,
-          prompt: promptText,
-          contentBlocks,
-          maxTokens: 4096,
-          timeoutMs: CLAUDE_MULTIMODAL_TIMEOUT_MS,
-        });
-
-        if (res.success && res.text) {
-          if (!validate || validate(res.text)) {
-            return {
-              text: res.text,
-              modelUsed: model,
-              provider: 'claude',
-            };
-          }
-          console.warn(`[AI Provider]: Claude model "${model}" returned text but failed validation. Preview: ${res.text.slice(0, 200)}`);
-        }
-        if (res.error && /unauthorized|invalid api key|credit balance/i.test(res.error)) {
-          console.warn(`[AI Provider]: Claude authentication error (${res.error}). Skipping remaining Claude models.`);
-          break;
-        }
-      }
+      claudeContentBlocks.push({ type: 'text', text: promptText });
     } catch (claudePrepErr) {
       console.warn('[AI Provider]: Failed preparing Claude multimodal blocks:', claudePrepErr.message);
+      claudeContentBlocks = null;
     }
   }
 
-  // 2. Fall back to Gemini Multimodal Vision
-  if (hasGeminiKey) {
-    for (const model of GEMINI_MODELS) {
-      console.log(`[AI Provider]: Attempting Gemini multimodal extraction with "${model}"...`);
-      const res = await callGemini({
-        model,
-        prompt: promptText,
-        inlineParts,
-        jsonMode: true,
-      });
-      if (res.success && res.text) {
-        if (!validate || validate(res.text)) {
-          return {
-            text: res.text,
-            modelUsed: model,
-            provider: 'gemini',
-          };
-        }
-        console.warn(`[AI Provider]: Gemini model "${model}" returned text but failed validation. Preview: ${res.text.slice(0, 200)}`);
-      }
+  const skipProviders = new Set();
+  if (!hasGeminiKey) {
+    console.warn('[AI Provider]: GEMINI_API_KEY not configured. Skipping Gemini multimodal models.');
+    skipProviders.add('gemini');
+  }
+  if (!hasClaudeKey || !claudeContentBlocks) {
+    if (!hasClaudeKey) {
+      console.warn('[AI Provider]: ANTHROPIC_API_KEY not configured. Skipping Claude multimodal models.');
     }
-  } else {
-    console.warn('[AI Provider]: No GEMINI_API_KEY configured. Skipping Gemini multimodal attempts.');
+    skipProviders.add('claude');
+  }
+
+  for (const { provider, model } of MODEL_CHAIN) {
+    if (skipProviders.has(provider)) continue;
+
+    console.log(`[AI Provider]: Attempting ${provider} multimodal extraction with "${model}" (timeout: ${MODEL_TIMEOUT_MS}ms)...`);
+    const res = provider === 'gemini'
+      ? await callGemini({
+          model,
+          prompt: promptText,
+          inlineParts,
+          jsonMode: true,
+          timeoutMs: MODEL_TIMEOUT_MS,
+        })
+      : await callClaude({
+          model,
+          prompt: promptText,
+          contentBlocks: claudeContentBlocks,
+          maxTokens: 4096,
+          timeoutMs: MODEL_TIMEOUT_MS,
+        });
+
+    if (res.success && res.text) {
+      if (!validate || validate(res.text)) {
+        console.log(`[AI Provider]: Multimodal request answered by "${model}" (${provider}) in ${res.elapsed}ms.`);
+        return {
+          text: res.text,
+          modelUsed: model,
+          provider,
+        };
+      }
+      console.warn(`[AI Provider]: Model "${model}" (${provider}) returned text but failed validation. Preview: ${res.text.slice(0, 200)}`);
+    }
+
+    if (isRetryableAuthError(res.error)) {
+      console.warn(`[AI Provider]: ${provider} authentication/credit error (${res.error}). Skipping remaining ${provider} models.`);
+      skipProviders.add(provider);
+    }
   }
 
   // 3. Fallback: Direct Text Prompt using Raw Extracted PDF Text
@@ -450,7 +469,7 @@ async function generateMultimodalWithFallback({ files, inlineParts, promptText, 
 }
 
 /**
- * Unified MCQ Option Generator with Claude-first priority and Gemini fallback.
+ * Unified MCQ Option Generator using MODEL_CHAIN fallback routing.
  */
 async function generateMcqOptionsUnified({ questionText, knownAnswer = '' }) {
   const cleanQ = (questionText || '').trim();
@@ -559,5 +578,7 @@ module.exports = {
   isGenericPlaceholderOption,
   CLAUDE_MODELS,
   GEMINI_MODELS,
+  MODEL_CHAIN,
+  MODEL_TIMEOUT_MS,
   CLAUDE_TIMEOUT_MS,
 };

@@ -25,7 +25,7 @@
 
 ```text
 QuizFunnel/
-├── client/                 # React Frontend Application
+├── frontend/               # React Frontend Application
 │   ├── dist/               # Production build files
 │   ├── public/             # Static assets, PWA icons, manifest.json
 │   ├── src/
@@ -39,9 +39,8 @@ QuizFunnel/
 │   │   └── main.jsx        # Entry point
 │   ├── package.json
 │   └── vite.config.js      # Vite configuration
-├── scratch/                # Diagnostic scripts and testing files
 ├── scripts/                # Automation and PWA generation scripts (e.g., PowerShell scripts)
-├── server/                 # Express Backend Service
+├── backend/                # Express Backend Service
 │   ├── config/             # Database and app configurations
 │   ├── controllers/        # Request controllers & business logic
 │   ├── middleware/         # Custom authentication & error middlewares
@@ -52,7 +51,7 @@ QuizFunnel/
 │   ├── utils/              # Server helper utilities
 │   ├── index.js            # Server entry point
 │   └── package.json
-├── .env                    # Environment variables
+├── .env.example            # Environment variable template
 └── README.md               # Project documentation
 ``` 
 ---

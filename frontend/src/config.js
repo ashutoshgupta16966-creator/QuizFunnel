@@ -1,6 +1,6 @@
 /**
  * CLIENT-SIDE level configuration.
- * Keep in sync with server/config/levels.js.
+ * Keep in sync with backend/config/levels.js.
  * Edit ONLY this file to change timers or labels.
  */
 export const LEVELS = {

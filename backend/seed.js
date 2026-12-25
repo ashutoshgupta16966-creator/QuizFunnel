@@ -9,10 +9,11 @@
  * To swap in your own questions, edit the QUESTIONS array below
  * or replace it with data loaded from a JSON/Markdown file.
  *
- * Run from the project root: node seed.js
+ * Run from the project root: node backend/seed.js (or inside backend/: npm run seed)
  */
 
-require('dotenv').config({ path: './server/.env' });
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 const mongoose = require('mongoose');
 
 // ── Inline Question Bank (50 questions) ─────────────────────────────────────
@@ -395,7 +396,7 @@ async function seed() {
            || process.env.MONGO_URI;
 
   if (!uri) {
-    console.error('❌  MONGO_URI not set. Add it to server/.env or pass --uri=<connection-string>');
+    console.error('❌  MONGO_URI not set. Add it to backend/.env or pass --uri=<connection-string>');
     process.exit(1);
   }
 

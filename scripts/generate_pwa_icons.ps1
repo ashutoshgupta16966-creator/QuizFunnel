@@ -108,7 +108,7 @@ function Generate-PwaIcon {
     Write-Host "Generated $fullOut"
 }
 
-Generate-PwaIcon -Size 192 -OutPath 'client/public/icon-192x192.png'
-Generate-PwaIcon -Size 512 -OutPath 'client/public/icon-512x512.png'
-Generate-PwaIcon -Size 192 -OutPath 'client/public/icon-maskable-192x192.png' -Maskable $true
-Generate-PwaIcon -Size 512 -OutPath 'client/public/icon-maskable-512x512.png' -Maskable $true
+Generate-PwaIcon -Size 192 -OutPath 'frontend/public/icon-192x192.png'
+Generate-PwaIcon -Size 512 -OutPath 'frontend/public/icon-512x512.png'
+Generate-PwaIcon -Size 192 -OutPath 'frontend/public/icon-maskable-192x192.png' -Maskable $true
+Generate-PwaIcon -Size 512 -OutPath 'frontend/public/icon-maskable-512x512.png' -Maskable $true

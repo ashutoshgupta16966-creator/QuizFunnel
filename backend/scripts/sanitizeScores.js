@@ -10,7 +10,7 @@
  *   - per-level limits (L1:20, L2:15, L3:10, L4:5)
  *
  * Usage:
- *   node server/scripts/sanitizeScores.js
+ *   node backend/scripts/sanitizeScores.js
  */
 
 'use strict';
@@ -26,7 +26,7 @@ const { runUniversalSanitization } = require('../utils/dataSanitizer');
 async function main() {
   const uri = process.env.MONGO_URI;
   if (!uri) {
-    console.error('❌ MONGO_URI not found in server/.env');
+    console.error('❌ MONGO_URI not found in backend/.env');
     process.exit(1);
   }
 

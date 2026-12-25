@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
-    "seed": "node ../seed.js"
+    "seed": "node seed.js"
   },
   "dependencies": {
     "@google/genai": "^2.18.0",
