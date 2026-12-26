@@ -131,6 +131,15 @@ export const getRoomDetails = (roomCode, password) =>
 export const closeRoom = (roomCode, data) =>
   api.post(`/api/rooms/${encodeURIComponent(roomCode)}/close`, data);
 
+export const setRoomEntryLock = (roomCode, data) =>
+  api.post(`/api/rooms/${encodeURIComponent(roomCode)}/entry-lock`, data);
+
+export const previewCloneRoom = (roomCode, data) =>
+  api.post(`/api/rooms/${encodeURIComponent(roomCode)}/clone-preview`, data);
+
+export const cloneRoom = (roomCode, data) =>
+  api.post(`/api/rooms/${encodeURIComponent(roomCode)}/clone`, data);
+
 export const rejoinRoom = (data) =>
   api.post('/api/rooms/admin/rejoin', data);
 

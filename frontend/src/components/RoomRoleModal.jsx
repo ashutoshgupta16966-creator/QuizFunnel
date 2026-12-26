@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuiz } from '../context/QuizContext';
-import { createRoom, createAiRoom, parseAiQuizDocument, joinRoom, rejoinRoom, checkReattemptStatus, getAdminRooms, renameRoom, deleteRoom, sendAdminOtp, verifyAdminOtp, resetAdminPin, generateMcqOptions, sendSmsOtp, verifySmsOtp, resetPasswordWithOtp, updateAiQuestionAnswer, getStudentStatus } from '../api';
+import { createRoom, createAiRoom, parseAiQuizDocument, joinRoom, rejoinRoom, checkReattemptStatus, getAdminRooms, renameRoom, deleteRoom, previewCloneRoom, cloneRoom, sendAdminOtp, verifyAdminOtp, resetAdminPin, generateMcqOptions, sendSmsOtp, verifySmsOtp, resetPasswordWithOtp, updateAiQuestionAnswer, getStudentStatus } from '../api';
 import { joinStudentRoomSocket } from '../utils/socket';
 import { calculateQuizStructure } from '../config';
 import ThemeToggle from './ThemeToggle';
@@ -147,6 +147,18 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
   const [deleteConfirmRoom, setDeleteConfirmRoom] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
+  // ── Room Clone Flow State ────────────────────────────────────────────────────
+  const [cloneSource, setCloneSource] = useState(null); // preview payload from /clone-preview
+  const [cloneSourceMeta, setCloneSourceMeta] = useState(null); // original list card ref for auth
+  const [cloneNewPassword, setCloneNewPassword] = useState('');
+  const [clonePasswordError, setClonePasswordError] = useState('');
+  const [cloneLoadingPreview, setCloneLoadingPreview] = useState(''); // roomCode being loaded
+  const [cloneError, setCloneError] = useState('');
+  const [cloneCreating, setCloneCreating] = useState(false);
+  const [cloneRequestId, setCloneRequestId] = useState('');
+  const [isCloneEditMode, setIsCloneEditMode] = useState(false);
+  const cloneSubmittingRef = useRef(false);
+
   // ── Student form state ───────────────────────────────────────────────────────
   const [studentForm, setStudentForm] = useState({
     roomCode: '',
@@ -222,17 +234,41 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
 
   const aiStructure = useMemo(() => {
     if (!aiResult.questions || aiResult.questions.length === 0) return null;
+    if (isCloneEditMode && cloneSource?.summary) {
+      const counts = new Map();
+      for (const q of aiResult.questions) {
+        const lvl = Number(q?.level) || 1;
+        counts.set(lvl, (counts.get(lvl) || 0) + 1);
+      }
+      const levelNums = Array.from(counts.keys()).sort((a, b) => a - b);
+      const levels = levelNums.map((lvl) => {
+        const orig = (cloneSource.summary.levels || []).find((l) => l.level === lvl);
+        return {
+          level: lvl,
+          questions: counts.get(lvl) || 0,
+          cutoff: orig ? orig.cutoff : 0,
+        };
+      });
+      return {
+        totalQuestions: aiResult.questions.length,
+        totalLevels: levels.length,
+        levels,
+      };
+    }
     return calculateQuizStructure(aiResult.questions.length);
-  }, [aiResult.questions]);
+  }, [aiResult.questions, isCloneEditMode, cloneSource]);
 
   const aiActualLevels = useMemo(() => {
+    if (isCloneEditMode && aiStructure?.levels?.length > 0) {
+      return aiStructure.levels.map((l) => l.level);
+    }
     if (aiStructure && aiStructure.totalLevels >= 1) {
       return Array.from({ length: aiStructure.totalLevels }, (_, i) => i + 1);
     }
     if (!aiResult.questions || aiResult.questions.length === 0) return [1, 2, 3, 4];
     const maxL = Math.max(...aiResult.questions.map((q) => Number(q.level) || 1), 1);
     return Array.from({ length: maxL }, (_, i) => i + 1);
-  }, [aiStructure, aiResult.questions]);
+  }, [aiStructure, aiResult.questions, isCloneEditMode]);
 
   // ── Scroll lock while modal is open and safely release when closed ──────────
   useEffect(() => {
@@ -271,6 +307,16 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
       setApprovedPayload(null);
       setEditingRoomCode(null);
       setDeleteConfirmRoom(null);
+      setCloneSource(null);
+      setCloneSourceMeta(null);
+      setCloneNewPassword('');
+      setClonePasswordError('');
+      setCloneLoadingPreview('');
+      setCloneError('');
+      setCloneCreating(false);
+      setCloneRequestId('');
+      setIsCloneEditMode(false);
+      cloneSubmittingRef.current = false;
       setAiFiles([]);
       setAiParsing(false);
       setAiParseError('');
@@ -763,6 +809,23 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     if (!currentQ) return;
     const q = { ...currentQ, ...overrideData };
 
+    // In clone edit mode, NEVER mutate the source room or source Question docs in MongoDB.
+    if (isCloneEditMode) {
+      setAiResult((prev) => {
+        const nextQs = [...prev.questions];
+        nextQs[qIdx] = { ...nextQs[qIdx], ...overrideData };
+        return { ...prev, questions: nextQs };
+      });
+      setAnswerSavedStatus((prev) => ({
+        ...prev,
+        [qIdx]: '✅ Updated in clone draft (original room unchanged)',
+      }));
+      setTimeout(() => {
+        setAnswerSavedStatus((prev) => ({ ...prev, [qIdx]: '' }));
+      }, 3500);
+      return;
+    }
+
     setAnswerSavingIdx(qIdx);
     try {
       const payload = {
@@ -1122,6 +1185,11 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
           }
         }
       }
+    }
+
+    if (isCloneEditMode) {
+      await handleExecuteClone({ useEditedDraft: true });
+      return;
     }
 
     setAiSaving(true);
@@ -1488,6 +1556,160 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
     navigate(`/room/admin/${code}`);
   };
 
+  // ── Room Clone Handlers (My Live Rooms) ─────────────────────────────────────
+  const handleStartClone = async (e, r) => {
+    e.stopPropagation();
+    if (cloneLoadingPreview) return;
+    setCloneError('');
+    setClonePasswordError('');
+    setCloneLoadingPreview(r.roomCode);
+    try {
+      const activePhone = r.adminPhone || myRoomsPhone || sessionStorage.getItem('room_admin_phone') || '';
+      const activePwd = r.roomPassword || myRoomsPin || sessionStorage.getItem(`room_admin_pwd_${r.roomCode}`) || sessionStorage.getItem('room_admin_pin') || '';
+      const res = await previewCloneRoom(r.roomCode, {
+        adminPhone: activePhone,
+        password: activePwd,
+      });
+      const preview = res.data?.data;
+      if (!preview || !Array.isArray(preview.questions) || preview.questions.length === 0) {
+        setCloneError('Source room does not have a valid question set to clone.');
+        return;
+      }
+      setCloneSource(preview);
+      setCloneSourceMeta({ ...r, adminPhone: activePhone, roomPassword: activePwd });
+      setCloneNewPassword('');
+      setClonePasswordError('');
+      setCloneRequestId(`cln_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+      setIsCloneEditMode(false);
+      setStep('admin_clone_password');
+    } catch (err) {
+      setCloneError(err.response?.data?.error || 'Cannot clone this room. Please verify its questions are complete.');
+    } finally {
+      setCloneLoadingPreview('');
+    }
+  };
+
+  const handleClonePasswordContinue = (e) => {
+    e.preventDefault();
+    const pwdErr = validatePasswordPin(cloneNewPassword, 4, 'New Room Password');
+    if (pwdErr) {
+      setClonePasswordError(pwdErr);
+      scrollToFirstError(['clone-new-room-password']);
+      return;
+    }
+    if (cloneSourceMeta?.roomPassword && cloneNewPassword.trim() === cloneSourceMeta.roomPassword) {
+      setClonePasswordError('Please choose a NEW password different from the original room.');
+      scrollToFirstError(['clone-new-room-password']);
+      return;
+    }
+    setClonePasswordError('');
+    setCloneError('');
+    setStep('admin_clone_summary');
+  };
+
+  const handleOpenCloneEditor = () => {
+    if (!cloneSource) return;
+    const minsMap = {};
+    const secsMap = {};
+    (cloneSource.summary?.levels || []).forEach((lvl) => {
+      minsMap[lvl.level] = Math.floor((lvl.timerSeconds || 0) / 60);
+      secsMap[lvl.level] = (lvl.timerSeconds || 0) % 60;
+    });
+    const confirmedMap = {};
+    const clonedQs = (cloneSource.questions || []).map((q, idx) => {
+      confirmedMap[idx] = true;
+      return {
+        ...q,
+        options: Array.isArray(q.options) ? [...q.options] : [],
+      };
+    });
+
+    setAiForm((prev) => ({
+      ...prev,
+      adminName: cloneSource.adminName || prev.adminName,
+      adminPhone: cloneSourceMeta?.adminPhone || myRoomsPhone || prev.adminPhone,
+      quizTitle: cloneSource.quizTitle || '',
+      roomPassword: cloneNewPassword.trim(),
+      progressionMode: cloneSource.progressionMode === 'open_attempt' ? 'open_attempt' : 'level_gated',
+    }));
+    setAiResult({
+      subject: cloneSource.subject || '',
+      unit: cloneSource.unit || '',
+      questions: clonedQs,
+    });
+    setAiLevelTimerMins((prev) => ({ ...prev, ...minsMap }));
+    setAiLevelTimerSecs((prev) => ({ ...prev, ...secsMap }));
+    setConfirmedQuestionIdxs(confirmedMap);
+    setEditingQuestionIdxs({});
+    setAnswerSavedStatus({});
+    setAiReviewError('');
+    setIsCloneEditMode(true);
+    setStep('admin_ai_review');
+  };
+
+  const handleExecuteClone = async ({ useEditedDraft = false } = {}) => {
+    if (!cloneSource || cloneCreating || cloneSubmittingRef.current) return;
+    cloneSubmittingRef.current = true;
+    setCloneCreating(true);
+    if (useEditedDraft) {
+      setAiSaving(true);
+      setAiReviewError('');
+    } else {
+      setCloneError('');
+    }
+    try {
+      const payload = {
+        adminPhone: cloneSourceMeta?.adminPhone || myRoomsPhone || sessionStorage.getItem('room_admin_phone') || '',
+        password: cloneSourceMeta?.roomPassword || myRoomsPin || '',
+        newRoomPassword: cloneNewPassword.trim(),
+        cloneRequestId: cloneRequestId || `cln_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        quizTitle: useEditedDraft ? (aiForm.quizTitle || cloneSource.quizTitle) : cloneSource.quizTitle,
+        subject: useEditedDraft ? aiResult.subject : cloneSource.subject,
+        unit: useEditedDraft ? aiResult.unit : cloneSource.unit,
+        progressionMode: useEditedDraft ? aiForm.progressionMode : cloneSource.progressionMode,
+        levelTimers: useEditedDraft
+          ? aiActualLevels.map((lvl) => ({
+              level: lvl,
+              seconds: ((parseInt(aiLevelTimerMins[lvl], 10) || 0) * 60) + (parseInt(aiLevelTimerSecs[lvl], 10) || 0),
+            }))
+          : cloneSource.levelTimers,
+        ...(useEditedDraft ? { questions: aiResult.questions } : {}),
+      };
+
+      const res = await cloneRoom(cloneSource.sourceRoomCode, payload);
+      const created = res.data?.data;
+      if (!created?.roomCode) {
+        throw new Error('Failed to create cloned room.');
+      }
+
+      const newCode = created.roomCode.toUpperCase();
+      sessionStorage.setItem(`room_admin_pwd_${newCode}`, cloneNewPassword.trim());
+      sessionStorage.setItem(`room_admin_name_${newCode}`, created.adminName || cloneSource.adminName || '');
+      if (created.adminPhone) {
+        sessionStorage.setItem('room_admin_phone', created.adminPhone);
+      }
+      sessionStorage.setItem('room_admin_pin', cloneNewPassword.trim());
+      if (created.hostNavToken) {
+        sessionStorage.setItem('room_admin_nav_token', created.hostNavToken);
+      }
+
+      setIsCloneEditMode(false);
+      onClose();
+      navigate(`/room/admin/${newCode}`);
+    } catch (err) {
+      const msg = err.response?.data?.error || err.message || 'Failed to clone room.';
+      if (useEditedDraft) {
+        setAiReviewError(msg);
+      } else {
+        setCloneError(msg);
+      }
+      cloneSubmittingRef.current = false;
+    } finally {
+      setCloneCreating(false);
+      if (useEditedDraft) setAiSaving(false);
+    }
+  };
+
   // ── History Hub Inline Rename & Delete Handlers ──────────────────────────────
   const handleStartRename = (e, r) => {
     e.stopPropagation();
@@ -1793,12 +2015,26 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
               onClick={() => {
                 if (step === 'admin_my_rooms_list') {
                   setStep('admin_my_rooms_auth');
+                } else if (step === 'admin_clone_password') {
+                  setStep('admin_my_rooms_list');
+                } else if (step === 'admin_clone_summary') {
+                  setStep('admin_clone_password');
+                } else if (step === 'admin_ai_review' && isCloneEditMode) {
+                  setStep('admin_clone_summary');
                 } else {
                   setStep('select_role');
                 }
               }}
             >
-              {step === 'admin_my_rooms_list' ? '← Back to Search' : '← Back to Rooms'}
+              {step === 'admin_my_rooms_list'
+                ? '← Back to Search'
+                : step === 'admin_clone_password'
+                  ? '← Back to History'
+                  : step === 'admin_clone_summary'
+                    ? '← Back'
+                    : step === 'admin_ai_review' && isCloneEditMode
+                      ? '← Back to Summary'
+                      : '← Back to Rooms'}
             </button>
           ) : (
             <div className="nav-placeholder" />
@@ -2880,10 +3116,10 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => setStep('admin_ai_upload')}
+                onClick={() => setStep(isCloneEditMode ? 'admin_clone_summary' : 'admin_ai_upload')}
                 disabled={aiSaving}
               >
-                ← Re-upload / Back
+                {isCloneEditMode ? '← Back to Summary' : '← Re-upload / Back'}
               </button>
               <button
                 type="button"
@@ -2893,7 +3129,9 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 aria-disabled={aiSaving || !isAiReviewValid}
               >
                 {aiSaving ? (
-                  <><span className="btn-spinner" />Creating AI Room…</>
+                  <><span className="btn-spinner" />{isCloneEditMode ? 'Launching Cloned Room…' : 'Creating AI Room…'}</>
+                ) : isCloneEditMode ? (
+                  `Launch Cloned Room (${aiResult.questions.length} Qs) 🚀`
                 ) : (
                   `Confirm & Launch Live Room (${aiResult.questions.length} Qs) 🚀`
                 )}
@@ -3457,6 +3695,12 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
               </p>
             </div>
 
+            {cloneError && (
+              <div className="server-error" role="alert" style={{ marginBottom: '0.85rem' }}>
+                ⚠️ {cloneError}
+              </div>
+            )}
+
             {myRoomsList.length === 0 ? (
               <div className="history-empty-card">
                 <span className="empty-icon">📭</span>
@@ -3568,6 +3812,15 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                             </div>
 
                             <div className="history-card-footer">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-secondary history-clone-btn"
+                                onClick={(e) => handleStartClone(e, r)}
+                                disabled={Boolean(cloneLoadingPreview)}
+                                title="Clone this room into a brand-new room with a new code & password"
+                              >
+                                {cloneLoadingPreview === r.roomCode ? 'Checking…' : '📋 Clone'}
+                              </button>
                               <span className="open-dashboard-link">
                                 Open Live Dashboard &amp; Analytics →
                               </span>
@@ -3618,6 +3871,166 @@ export default function RoomRoleModal({ isOpen, onClose, homeFormData = {}, init
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* ── STEP 2F: CLONE ROOM — SET NEW PASSWORD ── */}
+        {step === 'admin_clone_password' && cloneSource && (
+          <div className="room-form-view">
+            <div className="room-modal-header">
+              <span className="room-modal-icon">📋</span>
+              <h2 className="room-modal-title">Clone Room</h2>
+              <p className="room-modal-subtitle">
+                Creating a new independent room from <strong>{cloneSource.sourceRoomCode}</strong> ({cloneSource.quizTitle}).<br />
+                A new unique room code will be generated automatically with 0 students.
+              </p>
+            </div>
+
+            <form onSubmit={handleClonePasswordContinue} className="room-form" noValidate>
+              <div className="clone-source-preview-box">
+                <div className="clone-meta-line">
+                  <span>Source Quiz</span>
+                  <strong>{cloneSource.quizTitle}</strong>
+                </div>
+                <div className="clone-meta-line">
+                  <span>Questions</span>
+                  <strong>{cloneSource.summary?.totalQuestions || cloneSource.questions?.length || 0}</strong>
+                </div>
+                <div className="clone-meta-line">
+                  <span>Levels</span>
+                  <strong>{cloneSource.summary?.totalLevels || 1}</strong>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" htmlFor="clone-new-room-password">
+                  New Room Password <RequiredStar />
+                </label>
+                <input
+                  id="clone-new-room-password"
+                  type="password"
+                  className={`form-input${clonePasswordError ? ' form-input-error' : ''}`}
+                  placeholder="Set a new password (min 4 characters)"
+                  value={cloneNewPassword}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCloneNewPassword(val);
+                    if (clonePasswordError) {
+                      const err = validatePasswordPin(val, 4, 'New Room Password');
+                      setClonePasswordError(
+                        err || (cloneSourceMeta?.roomPassword && val.trim() === cloneSourceMeta.roomPassword
+                          ? 'Please choose a NEW password different from the original room.'
+                          : '')
+                      );
+                    }
+                  }}
+                />
+                {clonePasswordError ? (
+                  <p className="form-error">{clonePasswordError}</p>
+                ) : (
+                  <p className="form-hint">Must be at least 4 characters and different from the original room password.</p>
+                )}
+              </div>
+
+              <div className="ai-actions-row">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setStep('admin_my_rooms_list')}
+                >
+                  ← Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={`btn btn-primary${validatePasswordPin(cloneNewPassword, 4, 'New Room Password') ? ' btn-incomplete' : ''}`}
+                  aria-disabled={Boolean(validatePasswordPin(cloneNewPassword, 4, 'New Room Password'))}
+                >
+                  Continue to Summary →
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* ── STEP 2G: CLONE ROOM — SUMMARY & LAUNCH / OPTIONAL EDIT ── */}
+        {step === 'admin_clone_summary' && cloneSource && (
+          <div className="room-form-view">
+            <div className="room-modal-header">
+              <span className="room-modal-icon">✅</span>
+              <h2 className="room-modal-title">Ready to Launch Clone</h2>
+              <p className="room-modal-subtitle">
+                Review the copied configuration. The original room <strong>{cloneSource.sourceRoomCode}</strong> will not be modified.
+              </p>
+            </div>
+
+            {cloneError && (
+              <div className="server-error" role="alert" style={{ marginBottom: '0.85rem' }}>
+                ⚠️ {cloneError}
+              </div>
+            )}
+
+            <div className="clone-summary-card">
+              <div className="clone-meta-line">
+                <span>Quiz Title</span>
+                <strong>{cloneSource.quizTitle || 'Untitled Quiz Session'}</strong>
+              </div>
+              <div className="clone-meta-line">
+                <span>Total Questions</span>
+                <strong>{cloneSource.summary?.totalQuestions || 0}</strong>
+              </div>
+              <div className="clone-meta-line">
+                <span>Levels</span>
+                <strong>{cloneSource.summary?.totalLevels || 0}</strong>
+              </div>
+              <div className="clone-meta-line">
+                <span>Progression Mode</span>
+                <strong>
+                  {cloneSource.progressionMode === 'open_attempt'
+                    ? 'Open Attempt (All Questions)'
+                    : 'Level-Gated (Sequential Pass)'}
+                </strong>
+              </div>
+              <div className="clone-meta-line">
+                <span>Starting State</span>
+                <strong>0 Students · Entry Open · Waiting Lobby</strong>
+              </div>
+
+              <div className="clone-levels-list">
+                {(cloneSource.summary?.levels || []).map((lvl) => (
+                  <div key={lvl.level} className="clone-level-row">
+                    <span className="clone-level-name">Level {lvl.level}</span>
+                    <span className="clone-level-stat">{lvl.questions} Qs</span>
+                    <span className="clone-level-stat">
+                      ⏱️ {Math.floor((lvl.timerSeconds || 0) / 60)}m{(lvl.timerSeconds || 0) % 60 > 0 ? ` ${(lvl.timerSeconds || 0) % 60}s` : ''}
+                    </span>
+                    <span className="clone-level-stat">Cutoff: {lvl.cutoff}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="clone-actions-row">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleOpenCloneEditor}
+                disabled={cloneCreating}
+              >
+                ✏️ Edit (optional)
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => handleExecuteClone({ useEditedDraft: false })}
+                disabled={cloneCreating}
+              >
+                {cloneCreating ? (
+                  <><span className="btn-spinner" />Launching…</>
+                ) : (
+                  '🚀 Launch Room'
+                )}
+              </button>
+            </div>
           </div>
         )}
 

@@ -69,9 +69,16 @@ const RoomSchema = new mongoose.Schema({
   customTimeSeconds: { type: Number, default: 0 },
   // Admin-controlled quiz start: flips to true when admin broadcasts "START QUIZ FOR ALL"
   quizStarted:  { type: Boolean, default: false },
+  // Host-controlled entry gate: true = new students can join, false = only existing students may rejoin
+  entryOpen:    { type: Boolean, default: true },
   // Per-level timer overrides: [{ level: 1, seconds: 600 }, { level: 2, seconds: 480 }, ...]
   levelTimers:  {
     type: [{ level: Number, seconds: Number, _id: false }],
+    default: [],
+  },
+  // Per-level cutoff snapshot (preserved on room clone metadata without altering existing scoring logic)
+  levelCutoffs: {
+    type: [{ level: Number, cutoff: Number, _id: false }],
     default: [],
   },
   questions:    [RoomQuestionSchema],

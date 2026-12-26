@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, Fragment } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { getRoomDetails, closeRoom, getRoomAnalytics, approveReattempt, denyReattempt, exportRoomResultsXLSX } from '../api';
+import { getRoomDetails, closeRoom, setRoomEntryLock, getRoomAnalytics, approveReattempt, denyReattempt, exportRoomResultsXLSX } from '../api';
 import { joinAdminRoomSocket, disconnectSocket, emitAdminStartQuiz } from '../utils/socket';
 import ThemeToggle from '../components/ThemeToggle';
 import LevelDistributionChart from '../components/LevelDistributionChart';
@@ -32,6 +32,7 @@ export default function RoomAdminDashboard() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
   const [closing, setClosing] = useState(false);
+  const [entryToggling, setEntryToggling] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const adminPassword = sessionStorage.getItem(`room_admin_pwd_${roomCode?.toUpperCase()}`) || '';
@@ -128,6 +129,7 @@ export default function RoomAdminDashboard() {
           return {
             ...prev,
             ...data,
+            entryOpen: data?.entryOpen !== undefined ? data.entryOpen !== false : prev.entryOpen,
             participants: merged.length > 0 ? merged : (data?.participants || prev.participants || []),
           };
         });
@@ -220,6 +222,11 @@ export default function RoomAdminDashboard() {
           return [newReq, ...filtered];
         });
       },
+      onEntryUpdated: (entryData) => {
+        if (typeof entryData?.entryOpen === 'boolean') {
+          setRoom((prev) => (prev ? { ...prev, entryOpen: entryData.entryOpen } : prev));
+        }
+      },
       onError: (err) => {
         console.warn('Admin room socket notice:', err.message);
       },
@@ -299,9 +306,10 @@ export default function RoomAdminDashboard() {
     setStartingQuiz(true);
     try {
       emitAdminStartQuiz({ roomCode, roomPassword: adminPassword });
-      // Optimistically mark as started; the socket event will confirm it
+      // Optimistically mark started + entry auto-closed; socket echo confirms from DB
       setTimeout(() => {
         setQuizStarted(true);
+        setRoom((prev) => (prev ? { ...prev, quizStarted: true, entryOpen: false } : prev));
         setStartingQuiz(false);
       }, 800);
     } catch (err) {
@@ -337,6 +345,32 @@ export default function RoomAdminDashboard() {
   };
 
   const displayPassword = room?.roomPassword || adminPassword || '';
+
+  // ── Entry Lock Toggle (Stop Entry / Open Entry) ──
+  const isEntryOpen = room?.entryOpen !== false;
+  const handleToggleEntry = async () => {
+    if (!roomCode || entryToggling || room?.status !== 'active') return;
+    const nextOpen = !isEntryOpen;
+    if (!nextOpen) {
+      const ok = window.confirm(
+        'Stop entry for new students?\n\nExisting students already in the room can still rejoin with their room code, phone number, and personal PIN.'
+      );
+      if (!ok) return;
+    }
+    setEntryToggling(true);
+    try {
+      const res = await setRoomEntryLock(roomCode, {
+        password: adminPassword,
+        entryOpen: nextOpen,
+      });
+      const persisted = res.data?.data?.entryOpen;
+      setRoom((prev) => (prev ? { ...prev, entryOpen: persisted !== false } : prev));
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to update room entry setting.');
+    } finally {
+      setEntryToggling(false);
+    }
+  };
 
   // ── Close Room Handler ──
   const handleCloseRoom = async () => {
@@ -465,7 +499,7 @@ export default function RoomAdminDashboard() {
     });
   }, [room?.participants]);
 
-  const totalJoined = Math.max(participants.length, room?.participantCount || 0);
+  const totalJoined = Array.isArray(room?.participants) ? participants.length : (room?.participantCount || 0);
   const maxCapacity = room?.maxCapacity || 60;
   const capacityPct = Math.min(100, Math.round((totalJoined / maxCapacity) * 100));
 
@@ -618,6 +652,11 @@ export default function RoomAdminDashboard() {
                   <span>Host: <strong>{room.adminName}</strong></span>
                   {room.adminPhone && <span>· Phone: <strong>{room.adminPhone}</strong></span>}
                   <span>· Status: <strong className={`room-status-pill ${room.status}`}>{room.status.toUpperCase()}</strong></span>
+                  {room.status === 'active' && (
+                    <span className={`entry-status-pill ${isEntryOpen ? 'entry-open' : 'entry-closed'}`}>
+                      Entry: {isEntryOpen ? 'Open' : 'Closed'}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -857,14 +896,29 @@ export default function RoomAdminDashboard() {
                   📊 Question Analytics {analyticsOpen ? '▲' : '▼'}
                 </button>
                 {room.status === 'active' && (
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm close-room-btn"
-                    onClick={handleCloseRoom}
-                    disabled={closing}
-                  >
-                    {closing ? 'Closing…' : '🔒 Close Room'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${isEntryOpen ? 'btn-warning entry-toggle-btn' : 'btn-success entry-toggle-btn'}`}
+                      onClick={handleToggleEntry}
+                      disabled={entryToggling}
+                      title={isEntryOpen ? 'Block new students from joining this room' : 'Allow new students to join this room'}
+                    >
+                      {entryToggling
+                        ? 'Updating…'
+                        : isEntryOpen
+                          ? '🚫 Stop Entry'
+                          : '🔓 Open Entry'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm close-room-btn"
+                      onClick={handleCloseRoom}
+                      disabled={closing}
+                    >
+                      {closing ? 'Closing…' : '🔒 Close Room'}
+                    </button>
+                  </>
                 )}
               </div>
             </div>

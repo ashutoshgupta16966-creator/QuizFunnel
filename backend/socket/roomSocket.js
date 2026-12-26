@@ -34,6 +34,7 @@ function initRoomSocket(io) {
           status: room.status,
           maxCapacity: room.maxCapacity,
           quizStarted: Boolean(room.quizStarted),
+          entryOpen: room.entryOpen !== false,
           levelTimers: Array.isArray(room.levelTimers) ? room.levelTimers : [],
           participants: enrichedParticipants,
           reattemptRequests: (room.reattemptRequests || []).filter((r) => r.status === 'pending'),
@@ -61,16 +62,23 @@ function initRoomSocket(io) {
           return;
         }
 
-        // Persist started state to DB so late-joining students also get it
-        await Room.updateOne({ roomCode: normalizedCode }, { $set: { quizStarted: true } });
+        // Persist started state AND auto-close entry so late new joiners are blocked (host can reopen)
+        await Room.updateOne(
+          { roomCode: normalizedCode },
+          { $set: { quizStarted: true, entryOpen: false } }
+        );
 
-        console.log(`[Socket] Admin started quiz for room: ${normalizedCode}`);
+        console.log(`[Socket] Admin started quiz (and auto-closed entry) for room: ${normalizedCode}`);
 
         // Broadcast to ALL sockets in this room (admin + all students)
         io.to(`room:${normalizedCode}`).emit('room:quiz-started', {
           roomCode: normalizedCode,
           startedAt: new Date().toISOString(),
           levelTimers: Array.isArray(room.levelTimers) ? room.levelTimers : [],
+        });
+        io.to(`room:${normalizedCode}`).emit('room:entry-updated', {
+          roomCode: normalizedCode,
+          entryOpen: false,
         });
       } catch (err) {
         console.error('Socket admin:start-quiz error:', err.message);

@@ -5559,8 +5559,126 @@ a { color: inherit; }
 
 .history-card-footer {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   padding-top: 0.25rem;
+}
+
+.history-clone-btn {
+  padding: 0.28rem 0.7rem !important;
+  font-size: 0.76rem !important;
+  font-weight: 700 !important;
+  white-space: nowrap;
+}
+
+.entry-status-pill {
+  display: inline-block;
+  padding: 0.14rem 0.6rem;
+  border-radius: var(--r-full);
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.entry-status-pill.entry-open {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--success);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.entry-status-pill.entry-closed {
+  background: rgba(247, 37, 133, 0.14);
+  color: var(--danger);
+  border: 1px solid rgba(247, 37, 133, 0.4);
+}
+
+.entry-toggle-btn {
+  white-space: nowrap;
+}
+
+.clone-source-preview-box,
+.clone-summary-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 0.9rem 1rem;
+  margin-bottom: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.clone-meta-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  color: var(--text-soft);
+}
+
+.clone-meta-line strong {
+  color: var(--text);
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.clone-levels-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border-2);
+}
+
+.clone-level-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.45rem 0.65rem;
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+.clone-level-name {
+  font-weight: 800;
+  color: var(--primary);
+}
+
+.clone-level-stat {
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.clone-actions-row {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.clone-actions-row .btn {
+  flex: 1 1 140px;
+}
+
+@media (max-width: 480px) {
+  .action-buttons-group {
+    flex-wrap: wrap;
+  }
+  .clone-actions-row {
+    flex-direction: column;
+  }
+  .clone-actions-row .btn {
+    width: 100%;
+    flex: 1 1 auto;
+  }
 }
 
 .open-dashboard-link {

@@ -44,7 +44,7 @@ export function disconnectSocket() {
 /**
  * Admin joins room socket for real-time live monitoring.
  */
-export function joinAdminRoomSocket(roomCode, roomPassword, { onJoined, onStudentJoined, onStudentUpdated, onStudentDisqualified, onReattemptRequest, onError }) {
+export function joinAdminRoomSocket(roomCode, roomPassword, { onJoined, onStudentJoined, onStudentUpdated, onStudentDisqualified, onReattemptRequest, onEntryUpdated, onError }) {
   const s = connectSocket();
 
   const emitJoin = () => {
@@ -74,6 +74,10 @@ export function joinAdminRoomSocket(roomCode, roomPassword, { onJoined, onStuden
     if (onReattemptRequest) onReattemptRequest(reqData);
   });
 
+  s.on('room:entry-updated', (entryData) => {
+    if (onEntryUpdated) onEntryUpdated(entryData);
+  });
+
   s.on('error:room', (err) => {
     if (onError) onError(err);
   });
@@ -85,6 +89,7 @@ export function joinAdminRoomSocket(roomCode, roomPassword, { onJoined, onStuden
     s.off('student:updated');
     s.off('student:disqualified');
     s.off('admin:reattempt-request');
+    s.off('room:entry-updated');
     s.off('error:room');
   };
 }

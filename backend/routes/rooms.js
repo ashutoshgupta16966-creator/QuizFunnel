@@ -18,10 +18,154 @@ const {
   revokeFlowToken,
 } = require('../utils/security');
 const LEVELS = require('../config/levels');
-const { calculateQuizStructure } = LEVELS;
+const { calculateQuizStructure, getGenericCutoff } = LEVELS;
 const { parseQuizDocumentWithGemini, sanitizeMcqOptions, cleanOptionPrefix } = require('../controllers/aiVisionController');
 const { generateMcqOptionsUnified } = require('../services/aiProvider');
 const { cleanBranchValue } = require('../utils/dataSanitizer');
+
+// Short-lived idempotency cache for clone requests to prevent duplicate rooms on double tap
+const cloneIdempotencyMap = new Map();
+const CLONE_IDEMPOTENCY_TTL_MS = 60 * 1000;
+
+function pruneCloneIdempotencyMap() {
+  const now = Date.now();
+  for (const [k, v] of cloneIdempotencyMap.entries()) {
+    if (v.expiresAt <= now) cloneIdempotencyMap.delete(k);
+  }
+}
+
+async function generateUniqueRoomCodeForHost(cleanPhone, excludeCode = '') {
+  const prefixes = ['ROOM', 'QUIZ', 'CODE', 'LIVE', 'FUN'];
+  const excluded = String(excludeCode || '').trim().toUpperCase();
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
+    const suffix = attempt < 20
+      ? String(Math.floor(10 + Math.random() * 90))
+      : String(Math.floor(100 + Math.random() * 900));
+    const candidate = `${prefix}${suffix}`;
+    if (candidate === excluded) continue;
+    const exists = await Room.exists({
+      roomCode: candidate,
+      adminPhone: cleanPhone,
+      status: 'active',
+    });
+    if (!exists) return candidate;
+  }
+  return `CLN${Date.now().toString(36).toUpperCase().slice(-5)}`;
+}
+
+function validateCloneableQuestions(rawQuestions) {
+  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+    return {
+      ok: false,
+      error: 'This room has no finalized questions to clone. Only rooms with a valid, complete question set can be cloned.',
+    };
+  }
+
+  const validSections = ['GK', 'Technical', 'Reasoning', 'Aptitude', 'Mixed'];
+  const validDifficulties = ['easy', 'medium', 'hard'];
+  const validated = [];
+
+  for (let i = 0; i < rawQuestions.length; i++) {
+    const q = rawQuestions[i] || {};
+    const qText = String(q.questionText || '').trim();
+    if (!qText) {
+      return { ok: false, error: `Question #${i + 1} is missing question text. Cannot clone an unfinished question set.` };
+    }
+
+    const qType = q.questionType === 'direct' ? 'direct' : 'mcq';
+    const rawLevel = parseInt(q.level, 10);
+    const level = !isNaN(rawLevel) && rawLevel >= 1 ? rawLevel : 1;
+    const section = validSections.includes(q.section) ? q.section : 'Technical';
+    const difficulty = validDifficulties.includes(q.difficulty) ? q.difficulty : 'medium';
+    const explanation = String(q.explanation || '').trim();
+
+    if (qType === 'direct') {
+      const directAnswer = String(q.directAnswer || '').trim();
+      if (!directAnswer) {
+        return { ok: false, error: `Question #${i + 1} (Direct Answer) is missing its correct answer. Cannot clone an unfinished question set.` };
+      }
+      validated.push({
+        questionText: qText,
+        questionType: 'direct',
+        options: [],
+        correctAnswerIndex: -1,
+        directAnswer,
+        level,
+        section,
+        difficulty,
+        explanation,
+      });
+    } else {
+      const options = Array.isArray(q.options) ? q.options.map((o) => String(o ?? '').trim()) : [];
+      if (options.length !== 4 || options.some((o) => !o)) {
+        return { ok: false, error: `Question #${i + 1} (MCQ) must have 4 non-empty options. Cannot clone an unfinished question set.` };
+      }
+      const cIdx = parseInt(q.correctAnswerIndex, 10);
+      if (isNaN(cIdx) || cIdx < 0 || cIdx > 3) {
+        return { ok: false, error: `Question #${i + 1} (MCQ) has an invalid correct answer index. Cannot clone an unfinished question set.` };
+      }
+      validated.push({
+        questionText: qText,
+        questionType: 'mcq',
+        options,
+        correctAnswerIndex: cIdx,
+        directAnswer: String(q.directAnswer || options[cIdx] || '').trim(),
+        level,
+        section,
+        difficulty,
+        explanation,
+      });
+    }
+  }
+
+  return { ok: true, questions: validated };
+}
+
+function buildCloneStructure(room, questions) {
+  const countsByLevel = new Map();
+  for (const q of questions) {
+    const lvl = q.level || 1;
+    countsByLevel.set(lvl, (countsByLevel.get(lvl) || 0) + 1);
+  }
+  const levelNumbers = Array.from(countsByLevel.keys()).sort((a, b) => a - b);
+  const totalLevels = levelNumbers.length > 0 ? Math.max(room.maxLevel || 0, ...levelNumbers) : (room.maxLevel || 1);
+  const savedTimers = Array.isArray(room.levelTimers) ? room.levelTimers : [];
+  const savedCutoffs = Array.isArray(room.levelCutoffs) ? room.levelCutoffs : [];
+
+  const levels = levelNumbers.map((lvl) => {
+    const qCount = countsByLevel.get(lvl) || 0;
+    const savedT = savedTimers.find((t) => Number(t.level) === lvl);
+    const savedC = savedCutoffs.find((c) => Number(c.level) === lvl);
+    const timerSeconds = (savedT && typeof savedT.seconds === 'number' && savedT.seconds > 0)
+      ? savedT.seconds
+      : (LEVELS[lvl]?.timeSeconds || 600);
+    const cutoff = (savedC && typeof savedC.cutoff === 'number' && savedC.cutoff >= 0)
+      ? savedC.cutoff
+      : getGenericCutoff(qCount, levelNumbers.length === 1 && qCount === 5);
+    return {
+      level: lvl,
+      questions: qCount,
+      timerSeconds,
+      cutoff,
+    };
+  });
+
+  return {
+    totalQuestions: questions.length,
+    totalLevels: levels.length || totalLevels,
+    maxLevel: Math.max(...levelNumbers, room.maxLevel || 1),
+    levels,
+  };
+}
+
+async function resolveSourceRoomQuestions(sourceRoom) {
+  const normalizedCode = sourceRoom.roomCode.trim().toUpperCase();
+  if (Array.isArray(sourceRoom.questions) && sourceRoom.questions.length > 0) {
+    return sourceRoom.questions;
+  }
+  return Question.find({ roomCode: normalizedCode }).sort({ _id: 1 }).lean();
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -537,15 +681,37 @@ router.post('/join', async (req, res, next) => {
     }
     resetLockout(lockoutKey);
 
-    // ── Student Identity Uniqueness ──────────────────────────────────────────
-    // In a Quiz Room, a student is uniquely identified by (ROOM CODE + PHONE NUMBER).
-    // The password is an entry access credential, NOT part of the student's identity key.
-    // When the admin changes the room password and a student re-enters with the same phone
-    // number, the system recognizes them as the SAME existing student and updates/reuses
-    // their existing record without creating duplicates or throwing false authentication errors.
+    // ── Entry Lock Check (Server-Side) ────────────────────────────────────
+    // Existing students (same roomCode + mobile) can ALWAYS rejoin even when entry is closed,
+    // provided their personal PIN matches. Only brand-new phone numbers are blocked.
     const existingParticipant = (room.participants || []).find(
       (p) => String(p.mobile || '').replace(/\D/g, '').slice(-10) === cleanMobile
     );
+
+    if (room.entryOpen === false) {
+      if (!existingParticipant) {
+        return res.status(403).json({
+          success: false,
+          entryClosed: true,
+          error: 'Entry is closed by the host.',
+        });
+      }
+      const existingStudentRecord = await Student.findOne({ mobile: cleanMobile }).select('password').lean();
+      if (existingStudentRecord?.password && existingStudentRecord.password !== password.trim()) {
+        const pinFail = recordFailedAttempt(lockoutKey, 'ROOM_PIN_FAIL', cleanMobile, req.ip);
+        if (pinFail.locked) {
+          return res.status(429).json({
+            success: false,
+            error: `Too many attempts. Try again in ${pinFail.retryAfter}s`,
+            retryAfter: pinFail.retryAfter,
+          });
+        }
+        return res.status(401).json({
+          success: false,
+          error: 'Incorrect personal Password / PIN.',
+        });
+      }
+    }
 
     // ── Capacity Validation: Max 60 students ─────────────────────────────
     if (!existingParticipant && (room.participants || []).length >= (room.maxCapacity || 60)) {
@@ -876,7 +1042,7 @@ const handleMyRoomsAccess = async (req, res, next) => {
       ],
     })
       .sort({ createdAt: -1 })
-      .select('roomCode quizTitle adminName adminPhone roomPassword status maxCapacity participants createdAt updatedAt')
+      .select('roomCode quizTitle adminName adminPhone roomPassword status entryOpen quizStarted progressionMode isAiGenerated subject unit maxLevel maxCapacity participants createdAt updatedAt')
       .lean();
 
     if (rooms.length === 0) {
@@ -943,6 +1109,13 @@ const handleMyRoomsAccess = async (req, res, next) => {
         quizTitle: r.quizTitle || '',
         adminName: r.adminName,
         status: r.status,
+        entryOpen: r.entryOpen !== false,
+        quizStarted: Boolean(r.quizStarted),
+        progressionMode: r.progressionMode || 'level_gated',
+        isAiGenerated: Boolean(r.isAiGenerated),
+        subject: r.subject || '',
+        unit: r.unit || '',
+        maxLevel: r.maxLevel || 4,
         roomPassword: r.roomPassword,
         maxCapacity: r.maxCapacity || 60,
         participantCount: count,
@@ -1837,6 +2010,8 @@ router.get('/:roomCode', async (req, res, next) => {
         adminPhone: room.adminPhone,
         maxCapacity: room.maxCapacity,
         status: room.status,
+        entryOpen: room.entryOpen !== false,
+        quizStarted: Boolean(room.quizStarted),
         participants: enrichedParticipants,
         participantCount: enrichedParticipants.length,
         reattemptRequests: (room.reattemptRequests || []).filter((r) => r.status === 'pending'),
@@ -1844,6 +2019,9 @@ router.get('/:roomCode', async (req, res, next) => {
         isAiGenerated: Boolean(room.isAiGenerated),
         subject: room.subject || '',
         unit: room.unit || '',
+        progressionMode: room.progressionMode || 'level_gated',
+        levelTimers: Array.isArray(room.levelTimers) ? room.levelTimers : [],
+        levelCutoffs: Array.isArray(room.levelCutoffs) ? room.levelCutoffs : [],
         roomPassword: isAuthorizedAdmin ? room.roomPassword : undefined,
         hostNavToken: isAuthorizedAdmin && cleanAdminPhone
           ? issueFlowToken('my_rooms_host_nav', cleanAdminPhone, 30 * 60 * 1000, true)
@@ -1912,6 +2090,320 @@ router.post('/:roomCode/close', async (req, res, next) => {
     }
 
     res.json({ success: true, message: 'Room closed successfully.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/rooms/:roomCode/entry-lock
+ * Host toggles room entryOpen (Stop Entry / Open Entry). Persisted in MongoDB.
+ */
+router.post('/:roomCode/entry-lock', async (req, res, next) => {
+  try {
+    const { roomCode } = req.params;
+    const { password, entryOpen } = req.body;
+
+    if (typeof entryOpen !== 'boolean') {
+      return res.status(400).json({ success: false, error: 'entryOpen must be a boolean.' });
+    }
+
+    const normalizedCode = roomCode.trim().toUpperCase();
+    const room = await Room.findOne({ roomCode: normalizedCode });
+
+    if (!room) {
+      return res.status(404).json({ success: false, error: 'Room not found.' });
+    }
+
+    if (room.roomPassword !== password?.trim()) {
+      return res.status(401).json({ success: false, error: 'Incorrect room password.' });
+    }
+
+    if (room.status !== 'active') {
+      return res.status(400).json({ success: false, error: 'Cannot change entry state on a closed room.' });
+    }
+
+    await Room.updateOne({ roomCode: normalizedCode }, { $set: { entryOpen } });
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`room:${normalizedCode}`).emit('room:entry-updated', {
+        roomCode: normalizedCode,
+        entryOpen,
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        roomCode: normalizedCode,
+        entryOpen,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/rooms/:roomCode/clone-preview
+ * Read-only validation and preview of a source room before cloning.
+ * Does NOT create a room and does NOT return the source room password.
+ */
+router.post('/:roomCode/clone-preview', async (req, res, next) => {
+  try {
+    const { roomCode } = req.params;
+    const { adminPhone, password } = req.body;
+
+    const normalizedCode = roomCode.trim().toUpperCase();
+    const cleanPhone = String(adminPhone || '').trim().replace(/\D/g, '').slice(-10);
+
+    const query = { roomCode: normalizedCode };
+    if (cleanPhone) {
+      query.$or = [
+        { adminPhone: cleanPhone },
+        { adminPhone: { $regex: cleanPhone + '$' } },
+        { adminPhone: String(adminPhone).trim() },
+      ];
+    }
+
+    const sourceRoom = await Room.findOne(query).sort({ createdAt: -1 }).lean();
+    if (!sourceRoom) {
+      return res.status(404).json({ success: false, error: 'Source room not found.' });
+    }
+
+    if (!password || sourceRoom.roomPassword !== String(password).trim()) {
+      return res.status(401).json({ success: false, error: 'Incorrect host credentials for this room.' });
+    }
+
+    const rawQuestions = await resolveSourceRoomQuestions(sourceRoom);
+    const check = validateCloneableQuestions(rawQuestions);
+    if (!check.ok) {
+      return res.status(400).json({ success: false, error: check.error });
+    }
+
+    const summary = buildCloneStructure(sourceRoom, check.questions);
+    const levelTimers = summary.levels.map((l) => ({ level: l.level, seconds: l.timerSeconds }));
+    const levelCutoffs = summary.levels.map((l) => ({ level: l.level, cutoff: l.cutoff }));
+
+    res.json({
+      success: true,
+      data: {
+        sourceRoomCode: sourceRoom.roomCode,
+        quizTitle: sourceRoom.quizTitle || (sourceRoom.subject ? `${sourceRoom.subject} Quiz` : 'Untitled Quiz Session'),
+        subject: sourceRoom.subject || '',
+        unit: sourceRoom.unit || '',
+        adminName: sourceRoom.adminName,
+        progressionMode: sourceRoom.progressionMode === 'open_attempt' ? 'open_attempt' : 'level_gated',
+        isAiGenerated: Boolean(sourceRoom.isAiGenerated),
+        maxLevel: summary.maxLevel,
+        levelTimers,
+        levelCutoffs,
+        summary,
+        questions: check.questions,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/rooms/:roomCode/clone
+ * Clones a source room into a brand-new independent room with a new unique code,
+ * new password (never reuses old password), 0 participants, quizStarted=false, entryOpen=true.
+ */
+router.post('/:roomCode/clone', async (req, res, next) => {
+  try {
+    pruneCloneIdempotencyMap();
+    const { roomCode } = req.params;
+    const {
+      adminPhone,
+      password,
+      newRoomPassword,
+      cloneRequestId,
+      quizTitle,
+      subject,
+      unit,
+      progressionMode,
+      levelTimers,
+      questions: editedQuestions,
+    } = req.body;
+
+    const cleanPhone = String(adminPhone || '').trim().replace(/\D/g, '').slice(-10);
+    const normalizedCode = roomCode.trim().toUpperCase();
+
+    // Prevent duplicate room creation on double-tap
+    const idempotencyKey = cloneRequestId ? `${cleanPhone}:${normalizedCode}:${cloneRequestId}` : '';
+    if (idempotencyKey && cloneIdempotencyMap.has(idempotencyKey)) {
+      const cached = cloneIdempotencyMap.get(idempotencyKey);
+      if (cached.pending) {
+        return res.status(409).json({ success: false, error: 'Clone already in progress. Please wait.' });
+      }
+      return res.status(201).json(cached.response);
+    }
+
+    const newPwd = String(newRoomPassword || '').trim();
+    if (newPwd.length < 4) {
+      return res.status(400).json({
+        success: false,
+        error: 'New Room Password must be at least 4 characters.',
+      });
+    }
+
+    const query = { roomCode: normalizedCode };
+    if (cleanPhone) {
+      query.$or = [
+        { adminPhone: cleanPhone },
+        { adminPhone: { $regex: cleanPhone + '$' } },
+        { adminPhone: String(adminPhone).trim() },
+      ];
+    }
+
+    const sourceRoom = await Room.findOne(query).sort({ createdAt: -1 }).lean();
+    if (!sourceRoom) {
+      return res.status(404).json({ success: false, error: 'Source room not found.' });
+    }
+
+    if (!password || sourceRoom.roomPassword !== String(password).trim()) {
+      return res.status(401).json({ success: false, error: 'Incorrect host credentials for this room.' });
+    }
+
+    if (newPwd === sourceRoom.roomPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please set a NEW room password different from the original room.',
+      });
+    }
+
+    const candidateQuestions = Array.isArray(editedQuestions)
+      ? editedQuestions
+      : await resolveSourceRoomQuestions(sourceRoom);
+
+    const check = validateCloneableQuestions(candidateQuestions);
+    if (!check.ok) {
+      return res.status(400).json({ success: false, error: check.error });
+    }
+
+    if (idempotencyKey) {
+      cloneIdempotencyMap.set(idempotencyKey, { pending: true, expiresAt: Date.now() + CLONE_IDEMPOTENCY_TTL_MS });
+    }
+
+    try {
+      const targetPhone = cleanPhone || String(sourceRoom.adminPhone || '').replace(/\D/g, '').slice(-10);
+      const newCode = await generateUniqueRoomCodeForHost(targetPhone, sourceRoom.roomCode);
+
+      // Copy questions verbatim into brand-new Question documents scoped exclusively to newCode
+      const questionDocs = check.questions.map((q) => ({
+        roomCode: newCode,
+        questionType: q.questionType,
+        level: q.level,
+        section: q.section,
+        questionText: q.questionText,
+        options: q.questionType === 'mcq' ? [...q.options] : [],
+        correctAnswerIndex: q.questionType === 'mcq' ? q.correctAnswerIndex : -1,
+        directAnswer: q.directAnswer,
+        difficulty: q.difficulty,
+        explanation: q.explanation,
+      }));
+
+      const inserted = await Question.insertMany(questionDocs);
+
+      const summaryBase = buildCloneStructure(sourceRoom, check.questions);
+      const finalLevelTimers = Array.isArray(levelTimers) && levelTimers.length > 0
+        ? summaryBase.levels.map((lvl) => {
+            const override = levelTimers.find((t) => Number(t.level) === lvl.level);
+            return {
+              level: lvl.level,
+              seconds: (override && typeof override.seconds === 'number' && override.seconds >= 0)
+                ? override.seconds
+                : lvl.timerSeconds,
+            };
+          })
+        : summaryBase.levels.map((lvl) => ({ level: lvl.level, seconds: lvl.timerSeconds }));
+
+      const finalLevelCutoffs = summaryBase.levels.map((lvl) => ({
+        level: lvl.level,
+        cutoff: lvl.cutoff,
+      }));
+
+      const finalProgressionMode = progressionMode === 'open_attempt'
+        ? 'open_attempt'
+        : (progressionMode === 'level_gated'
+            ? 'level_gated'
+            : (sourceRoom.progressionMode === 'open_attempt' ? 'open_attempt' : 'level_gated'));
+
+      const newRoom = await Room.create({
+        roomCode: newCode,
+        quizTitle: String(quizTitle ?? sourceRoom.quizTitle ?? '').trim(),
+        adminName: sourceRoom.adminName,
+        adminPhone: targetPhone,
+        roomPassword: newPwd,
+        maxCapacity: sourceRoom.maxCapacity || 60,
+        status: 'active',
+        entryOpen: true,
+        quizStarted: false,
+        isAiGenerated: Boolean(sourceRoom.isAiGenerated),
+        subject: String(subject ?? sourceRoom.subject ?? '').trim(),
+        unit: String(unit ?? sourceRoom.unit ?? '').trim(),
+        progressionMode: finalProgressionMode,
+        maxLevel: summaryBase.maxLevel,
+        customTimeSeconds: finalLevelTimers[0]?.seconds || 0,
+        levelTimers: finalLevelTimers,
+        levelCutoffs: finalLevelCutoffs,
+        questions: inserted,
+        participants: [],
+        reattemptRequests: [],
+      });
+
+      try { db2.saveRoom(newRoom); } catch (e) { console.warn('[Db2] saveRoom clone hook error:', e.message); }
+
+      const responsePayload = {
+        success: true,
+        data: {
+          roomCode: newRoom.roomCode,
+          sourceRoomCode: sourceRoom.roomCode,
+          quizTitle: newRoom.quizTitle,
+          subject: newRoom.subject,
+          unit: newRoom.unit,
+          adminName: newRoom.adminName,
+          adminPhone: newRoom.adminPhone,
+          roomPassword: newRoom.roomPassword,
+          maxCapacity: newRoom.maxCapacity,
+          status: newRoom.status,
+          entryOpen: true,
+          quizStarted: false,
+          isAiGenerated: newRoom.isAiGenerated,
+          progressionMode: newRoom.progressionMode,
+          maxLevel: newRoom.maxLevel,
+          levelTimers: finalLevelTimers,
+          levelCutoffs: finalLevelCutoffs,
+          questionCount: inserted.length,
+          summary: {
+            ...summaryBase,
+            levels: summaryBase.levels.map((lvl) => {
+              const t = finalLevelTimers.find((item) => item.level === lvl.level);
+              return { ...lvl, timerSeconds: t ? t.seconds : lvl.timerSeconds };
+            }),
+          },
+          hostNavToken: targetPhone ? issueFlowToken('my_rooms_host_nav', targetPhone, 30 * 60 * 1000, true) : undefined,
+          createdAt: newRoom.createdAt,
+        },
+      };
+
+      if (idempotencyKey) {
+        cloneIdempotencyMap.set(idempotencyKey, {
+          pending: false,
+          response: responsePayload,
+          expiresAt: Date.now() + CLONE_IDEMPOTENCY_TTL_MS,
+        });
+      }
+
+      return res.status(201).json(responsePayload);
+    } catch (innerErr) {
+      if (idempotencyKey) cloneIdempotencyMap.delete(idempotencyKey);
+      throw innerErr;
+    }
   } catch (err) {
     next(err);
   }

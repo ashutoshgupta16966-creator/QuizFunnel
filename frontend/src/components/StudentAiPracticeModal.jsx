@@ -7,6 +7,7 @@ import Captcha from './Captcha';
 import RequiredStar from './RequiredStar';
 import { checkDirectAnswerCorrectness } from '../utils/scoringHelper';
 import { useTabSwitchMonitor, MAX_TAB_SWITCH_ALLOWED } from '../utils/antiCheat';
+import { useWakeLock } from '../utils/useWakeLock';
 import { calculateQuizStructure } from '../config';
 import {
   validateRequiredText,
@@ -375,6 +376,9 @@ export default function StudentAiPracticeModal({
     enabled: step === 'quiz_running',
     onViolation: handlePracticeSwitchViolation,
   });
+
+  // ── Screen Wake Lock (Self Practice Question-Answering Screen) ────────────
+  useWakeLock(isOpen && step === 'quiz_running' && !hasSubmittedPractice.current && !isAntiCheatTerminal);
 
 
 

@@ -15,6 +15,7 @@ import QuestionPalette from '../components/QuestionPalette';
 import UnattemptedWarningModal from '../components/UnattemptedWarningModal';
 import GuidanceDrawer, { GUIDES } from '../components/GuidanceDrawer';
 import { useTabSwitchMonitor, MAX_TAB_SWITCH_ALLOWED } from '../utils/antiCheat';
+import { useWakeLock } from '../utils/useWakeLock';
 
 export default function Quiz() {
   const { level: levelParam } = useParams();
@@ -839,6 +840,25 @@ export default function Quiz() {
     onViolation: handleSwitchViolation,
   });
 
+  // ── Screen Wake Lock (Waiting Lobby + Countdown + Active Quiz) ────────────
+  // Prevents automatic screen timeout without modifying tab-switch detection.
+  const isWakeLockActive =
+    isQuestionsActive ||
+    (isRoomQuiz &&
+      !roomQuizStarted &&
+      !loading &&
+      questions.length > 0 &&
+      !isRoomClosed &&
+      !hasSubmitted.current &&
+      !isAntiCheatTerminal) ||
+    (isRoomQuiz &&
+      startCountdown > 0 &&
+      !isRoomClosed &&
+      !hasSubmitted.current &&
+      !isAntiCheatTerminal);
+
+  useWakeLock(isWakeLockActive);
+
   // ── Restore Unrestricted Vertical Scrolling on Active Question Screen ───
   // Guarantees document.body, document.documentElement, and quiz containers never carry
   // scroll/touch locks, enabling effortless, smooth vertical scrolling across Chrome, Brave, Safari, and mobile WebViews.
@@ -1115,6 +1135,7 @@ export default function Quiz() {
                 <div className="lobby-instruction-tips">
                   <p className="lobby-instruction-tips-heading">Quick Reminders</p>
                   <ul className="lobby-instruction-tips-list">
+                    <li>Keep your screen on and do not switch apps. Increase your phone's screen timeout if possible.</li>
                     <li>Stay on this tab until the host starts the quiz.</li>
                     <li>Questions are the same for all participants — the quiz starts simultaneously.</li>
                     <li>Each level has a timer — unanswered questions score zero when it expires.</li>
