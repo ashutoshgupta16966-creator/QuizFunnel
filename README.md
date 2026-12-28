@@ -1,25 +1,24 @@
-# 🎯 QuizFunnel - AI Powered Quiz Platform
 
-> An interactive, responsive, and dynamic web application designed to take customized quiz assessments with level breakdown, smooth UI/UX animations, and performance tracking.
+# QuizFunnel - AI-Powered Quiz Platform
 
----
+An interactive, responsive, and full-stack web application built for real-time quiz assessments—featuring level-based breakdowns, smooth UI/UX animations, and detailed performance tracking.
+
+> **Live Usage:** Successfully deployed and used in a live college event with **40 students** participating simultaneously.
 
 ## ✨ Features
 
-- ⚡ **Interactive Quiz Flow**: Smooth animations, horizontal/vertical transitions, and micro-interactions.
-- 🤖 **Dynamic Question Generation**: AI-assisted logic to serve fresh questions by difficulty level.
-- 📊 **Performance Analytics**: Detailed attempt history modal with score, accuracy %, time breakdown, and level summaries.
-- 🔒 **Secure Architecture**: Environment variable protection for API keys and database credentials.
-
----
+- **⚡ Interactive Quiz Flow:** Smooth horizontal/vertical transitions, micro-interactions, and responsive design (PWA-ready).
+- **🤖 Dynamic Question Generation:** AI-assisted logic to serve fresh questions tailored by difficulty level.
+- **📊 Performance Analytics:** Detailed attempt history modal with scores, accuracy %, time breakdown, and level summaries.
+- **🔌 Real-Time Support:** WebSocket handlers (`socket/`) for live event and assessment workflows.
+- **🔒 Secure Architecture:** Environment variable protection for API keys and database credentials using `.env`.
 
 ## 🛠️ Tech Stack
 
-- **Frontend**: React.js, Tailwind CSS / Custom CSS, Lucide Icons
-- **Backend**: Node.js, Express.js
-- **Database & Architecture**: MongoDB, RESTful API structure with modular controllers and routes.
-
----
+- **Frontend:** React.js (Vite), Tailwind CSS / Custom CSS, Lucide Icons
+- **Backend:** Node.js, Express.js, WebSockets
+- **Database:** MongoDB
+- **Architecture:** RESTful API with modular controllers, services, middleware, and routes
 
 ## 📂 Project Structure
 
@@ -39,7 +38,7 @@ QuizFunnel/
 │   │   └── main.jsx        # Entry point
 │   ├── package.json
 │   └── vite.config.js      # Vite configuration
-├── scripts/                # Automation and PWA generation scripts (e.g., PowerShell scripts)
+├── scripts/                # Automation and PWA generation scripts (PowerShell)
 ├── backend/                # Express Backend Service
 │   ├── config/             # Database and app configurations
 │   ├── controllers/        # Request controllers & business logic
@@ -53,14 +52,23 @@ QuizFunnel/
 │   └── package.json
 ├── .env.example            # Environment variable template
 └── README.md               # Project documentation
-``` 
----
+```
+
+## 🤝 Contributing
+
+Contributions, bug reports, and feature suggestions are welcome!
+1. Fork the repository.
+2. Create a feature branch (`git checkout -b feature/your-feature`).
+3. Commit your changes and open a Pull Request.
+
+## 📄 License
+
+This project is open source under the **MIT License**. See the `LICENSE` file for details.
 
 ## 👤 Author
 
-**Ashutosh Gupta**
-B.Tech Computer Science Engineering, GL Bajaj Group of Institutions, Mathura 
+**Ashutosh Gupta**  
+B.Tech Computer Science Engineering, GL Bajaj Group of Institutions, Mathura
 
-- Connect with me on LinkedIn: https://www.linkedin.com/in/ashutosh-gupta-910148381
-
----
+- GitHub: https://github.com/ashutoshgupta16966-creator
+- LinkedIn: https://www.linkedin.com/in/ashutosh-gupta-910148381
