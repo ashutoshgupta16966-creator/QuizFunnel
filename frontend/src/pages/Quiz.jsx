@@ -913,8 +913,18 @@ export default function Quiz() {
 
   if (loading) {
     return (
-      <div className="centered-page">
-        <div className="spinner" />
+      <div className="centered-page" aria-busy="true" aria-label="Loading your questions">
+        <div className="qf-skeleton-wrap">
+          <div className="qf-skeleton-card">
+            <div className="qf-skeleton qf-skeleton-line short" />
+            <div className="qf-skeleton qf-skeleton-line title" />
+            <div className="qf-skeleton qf-skeleton-line" style={{ width: '64%' }} />
+          </div>
+          <div className="qf-skeleton qf-skeleton-option" />
+          <div className="qf-skeleton qf-skeleton-option" />
+          <div className="qf-skeleton qf-skeleton-option" />
+          <div className="qf-skeleton qf-skeleton-option" />
+        </div>
         <p className="loading-text">Loading your questions…</p>
       </div>
     );

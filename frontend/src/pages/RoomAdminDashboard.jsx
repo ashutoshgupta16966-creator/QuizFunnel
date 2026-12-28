@@ -577,9 +577,15 @@ export default function RoomAdminDashboard() {
 
       <main className="room-dashboard-content">
         {loading && !room && (
-          <div className="dashboard-loading-state">
-            <div className="spinner" />
-            <p>Loading Live Room session…</p>
+          <div className="dashboard-loading-state" aria-busy="true" aria-label="Loading Live Room session">
+            <div className="qf-skeleton-dashboard">
+              <div className="qf-skeleton qf-skeleton-hero" />
+              <div className="qf-skeleton qf-skeleton-row" />
+              <div className="qf-skeleton qf-skeleton-row" />
+              <div className="qf-skeleton qf-skeleton-row" />
+              <div className="qf-skeleton qf-skeleton-row" />
+            </div>
+            <p className="loading-text">Loading Live Room session…</p>
           </div>
         )}
 

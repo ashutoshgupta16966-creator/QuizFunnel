@@ -1,0 +1,826 @@
+/* ============================================================================
+   QUIZFUNNEL — CALM, HANDCRAFTED DESIGN SYSTEM
+   Principles (ui-ux-pro-max):
+   - Neutral slate surfaces with hairline borders (no stacked neon glows)
+   - WCAG AA+ contrast in both Dark and Light themes
+   - Strict 4px / 8px spacing grid & concentric border radii (inner = outer - pad)
+   - Balanced headings (text-wrap: balance) & tabular numerals (tabular-nums)
+   - Subtle, purposeful transitions with full prefers-reduced-motion support
+   ============================================================================ */
+
+/* ── 1. Core Tokens (Dark Default) ─────────────────────────────────────────── */
+:root {
+  /* Spacing Scale (strict 4px / 8px grid) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+
+  /* Concentric Radii */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
+  --r-full: 9999px;
+
+  /* Dark Palette (calm neutral slate, AA+ contrast) */
+  --bg:        #0B0F17;
+  --bg-elev:   #0F1521;
+  --surface:   #131A26;
+  --surface-2: #1B2434;
+  --surface-3: #222D40;
+  --border:    #2D3A4F;
+  --border-2:  #1F2A3B;
+
+  --text:      #F1F5F9;
+  --text-soft: #9AA8BD;
+  --text-dim:  #7C8CA4;
+
+  /* Brand & Semantic Accents */
+  --primary:       #6366F1;
+  --primary-hover: #4F46E5;
+  --primary-soft:  rgba(99, 102, 241, 0.14);
+  --primary-glow:  rgba(99, 102, 241, 0.22);
+  --accent:        #38BDF8;
+  --success:       #10B981;
+  --success-soft:  rgba(16, 185, 129, 0.14);
+  --success-glow:  rgba(16, 185, 129, 0.18);
+  --warning:       #F59E0B;
+  --warning-soft:  rgba(245, 158, 11, 0.14);
+  --danger:        #F43F5E;
+  --danger-soft:   rgba(244, 63, 94, 0.14);
+
+  /* Restrained Elevation */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 8px 24px -12px rgba(0, 0, 0, 0.55);
+  --shadow-btn:  0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-pop:  0 16px 40px -12px rgba(0, 0, 0, 0.65);
+
+  /* Compatibility aliases for existing Admin.jsx & Quiz.jsx tokens */
+  --bg-color:         var(--bg);
+  --color-text:       var(--text);
+  --color-text-muted: var(--text-soft);
+  --color-text-dim:   var(--text-dim);
+  --color-primary:    var(--primary);
+  --color-success:    var(--success);
+  --color-warning:    var(--warning);
+  --color-danger:     var(--danger);
+
+  /* Motion */
+  --t-fast: 140ms cubic-bezier(0.2, 0, 0, 1);
+  --t-base: 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ── 2. Light Mode Tokens (WCAG AA+ contrast) ──────────────────────────────── */
+[data-theme="light"] {
+  --bg:        #F8FAFC;
+  --bg-elev:   #FFFFFF;
+  --surface:   #FFFFFF;
+  --surface-2: #F1F5F9;
+  --surface-3: #E2E8F0;
+  --border:    #CBD5E1;
+  --border-2:  #E2E8F0;
+
+  --text:      #0F172A;
+  --text-soft: #475569;
+  --text-dim:  #64748B;
+
+  --primary:       #4F46E5;
+  --primary-hover: #4338CA;
+  --primary-soft:  rgba(79, 70, 229, 0.08);
+  --primary-glow:  rgba(79, 70, 229, 0.16);
+  --accent:        #0284C7;
+  --success:       #059669;
+  --success-soft:  rgba(5, 150, 105, 0.1);
+  --warning:       #B45309;
+  --warning-soft:  rgba(217, 119, 6, 0.1);
+  --danger:        #E11D48;
+  --danger-soft:   rgba(225, 29, 72, 0.09);
+
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px -16px rgba(15, 23, 42, 0.12);
+  --shadow-btn:  0 1px 2px rgba(15, 23, 42, 0.08);
+  --shadow-pop:  0 16px 40px -12px rgba(15, 23, 42, 0.18);
+}
+
+/* ── 3. Typography Discipline ──────────────────────────────────────────────── */
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Outfit', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  line-height: 1.55;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3, h4,
+.entry-title,
+.room-modal-title,
+.admin-title,
+.admin-gate-title,
+.results-title,
+.exit-title,
+.modal-title {
+  text-wrap: balance;
+  letter-spacing: -0.02em;
+}
+
+/* Tabular numerals on every score, timer, count, rank, date, and metric */
+.timer-display,
+.stat-value,
+.score-value,
+.capacity-count,
+.leaderboard-rank,
+.leaderboard-score,
+.mono-cell,
+.otp-input,
+.level-chip,
+.history-time,
+.history-participants,
+.detail-metric-val,
+.admin-table td,
+.dashboard-table td,
+.db2-security-table td {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible focus-visible ring across all interactive controls */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* ── 4. Strip Excessive Gradients, Glows & Decorative Noise ────────────────── */
+.entry-page {
+  padding: var(--sp-6) var(--sp-4) var(--sp-12);
+  background: var(--bg);
+}
+
+.entry-page::before {
+  display: none;
+}
+
+.entry-card {
+  max-width: 460px;
+  padding: var(--sp-8) var(--sp-6);
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+}
+
+.entry-logo {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--primary-soft);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  box-shadow: none;
+  font-size: 1.5rem;
+}
+
+.entry-title {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: var(--sp-1);
+}
+
+.entry-subtitle {
+  font-size: 0.9rem;
+  color: var(--text-soft);
+  margin-bottom: var(--sp-6);
+}
+
+/* Calm attribution footer instead of heavy glowing gold drop-shadow */
+.author-attribution-badge {
+  margin-top: var(--sp-8);
+  margin-bottom: var(--sp-4);
+}
+
+.cinematic-gold-branding,
+.cinematic-gold-branding:hover {
+  background: none;
+  -webkit-background-clip: border-box;
+  -webkit-text-fill-color: var(--text-dim);
+  color: var(--text-dim);
+  filter: none;
+  transform: none;
+  font-family: 'Outfit', system-ui, sans-serif;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+
+.cinematic-gold-branding .drop-cap {
+  background: none;
+  -webkit-background-clip: border-box;
+  -webkit-text-fill-color: var(--text-soft);
+  color: var(--text-soft);
+  filter: none;
+  font-family: inherit;
+  font-size: 1em;
+  font-weight: 700;
+  margin: 0;
+}
+
+.cinematic-gold-branding .small-word {
+  font-size: 1em;
+  letter-spacing: 0.12em;
+  margin: 0 var(--sp-1);
+}
+
+/* ── 5. Home Navigation Pills — Uniform, Calm, Hairline Borders ────────────── */
+.entry-header-nav {
+  max-width: 460px;
+  gap: var(--sp-2);
+  margin: 0 auto var(--sp-5);
+}
+
+.entry-nav-group {
+  gap: var(--sp-2);
+}
+
+.entry-nav-group .nav-pill-btn,
+.entry-nav-group .theme-switch-pill,
+.entry-nav-group .guidance-pill {
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: none;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+}
+
+.entry-nav-group .nav-pill-btn:hover,
+.entry-nav-group .theme-switch-pill:hover,
+.entry-nav-group .guidance-pill:hover {
+  background: var(--surface-2);
+  border-color: var(--primary);
+  color: var(--text);
+  transform: none;
+  box-shadow: none;
+}
+
+.entry-nav-group .guidance-pill .btn-text,
+.entry-nav-group .my-results-btn .btn-text,
+.entry-nav-group .quiz-rooms-btn .btn-text,
+.entry-nav-group .self-practice-btn .btn-text,
+.entry-nav-group .pwa-install-pill-btn .btn-text {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.guidance-pill {
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: none;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.guidance-pill .btn-text {
+  color: var(--text);
+}
+
+.guidance-pill:hover {
+  background: var(--surface-3);
+  border-color: var(--primary);
+  color: var(--text);
+  transform: none;
+  box-shadow: none;
+}
+
+/* ── 6. Buttons — Restraint & Tactile Feedback (no layout-shifting scale) ──── */
+.btn {
+  border-radius: var(--r-sm);
+  padding: 0.625rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  box-shadow: var(--shadow-btn);
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast), opacity var(--t-fast);
+  will-change: auto;
+}
+
+.btn:hover:not(:disabled):not(.btn-incomplete),
+.btn:active:not(:disabled):not(.btn-incomplete) {
+  transform: none;
+}
+
+.btn-primary {
+  background: var(--primary);
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  box-shadow: var(--shadow-btn);
+}
+
+.btn-primary:hover:not(:disabled):not(.btn-incomplete) {
+  background: var(--primary-hover);
+  box-shadow: none;
+}
+
+.btn-secondary {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.btn-secondary:hover:not(:disabled):not(.btn-incomplete) {
+  background: var(--surface-3);
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+.btn-submit {
+  background: var(--success);
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  box-shadow: var(--shadow-btn);
+}
+
+.btn-submit:hover:not(:disabled):not(.btn-incomplete) {
+  filter: brightness(0.94);
+  box-shadow: none;
+  transform: none;
+}
+
+.btn-danger {
+  background: var(--danger);
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+.btn-warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border: 1px solid var(--warning);
+  box-shadow: none;
+}
+
+.btn-success {
+  background: var(--success-soft);
+  color: var(--success);
+  border: 1px solid var(--success);
+  box-shadow: none;
+}
+
+.btn-export {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.btn-export:hover:not(:disabled) {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.btn-analytics {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.btn-analytics.active,
+.btn-analytics:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--text);
+}
+
+/* ── 7. Form Controls — Clean Inputs, Crisp Focus, Clear Errors ────────────── */
+.form-group {
+  margin-bottom: var(--sp-4);
+}
+
+.form-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-soft);
+  margin-bottom: 6px;
+}
+
+.form-input,
+.form-select {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 0.6875rem 0.875rem;
+  font-size: 0.9375rem;
+  color: var(--text);
+  transition: border-color var(--t-fast), box-shadow var(--t-fast), background-color var(--t-fast);
+  will-change: auto;
+}
+
+.form-input:hover:not(:disabled):not(:focus),
+.form-select:hover:not(:disabled):not(:focus) {
+  border-color: var(--text-dim);
+}
+
+.form-input:focus,
+.form-select:focus {
+  border-color: var(--primary);
+  transform: none;
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.form-input-error,
+.form-upload-error {
+  border-color: var(--danger) !important;
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.form-hint {
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  margin-top: var(--sp-1);
+}
+
+.form-error {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--danger);
+  margin-top: var(--sp-1);
+}
+
+.server-error {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  border-radius: var(--r-sm);
+  padding: var(--sp-3) var(--sp-4);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+/* Info Banners — Calm & Scannable */
+.no-negative-banner {
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--sp-4);
+}
+
+.banner-text strong {
+  color: var(--text);
+}
+
+.level-info {
+  margin-top: var(--sp-5);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+}
+
+.level-info-title {
+  color: var(--text-soft);
+  font-size: 0.72rem;
+  font-weight: 600;
+  margin-bottom: var(--sp-2);
+}
+
+.level-chip {
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-xs);
+  color: var(--text-soft);
+  font-size: 0.75rem;
+  padding: 2px 8px;
+}
+
+/* ── 8. Modals, Drawers & Concentric Radii ─────────────────────────────────── */
+.modal-backdrop {
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+[data-theme="light"] .modal-backdrop {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.room-modal-card,
+.modal-card.history-modal,
+.confirm-delete-card,
+.admin-gate-card {
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-pop);
+}
+
+.room-modal-nav-row {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-2);
+}
+
+.room-modal-title {
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.room-modal-subtitle {
+  font-size: 0.875rem;
+  color: var(--text-soft);
+}
+
+.room-back-btn {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.room-back-btn:hover {
+  background: var(--surface-3);
+  border-color: var(--primary);
+  color: var(--text);
+  transform: none;
+}
+
+.room-close-btn {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+}
+
+.room-close-btn:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+  transform: none;
+}
+
+.role-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  transition: border-color var(--t-fast), background-color var(--t-fast);
+}
+
+.role-card:hover {
+  border-color: var(--primary);
+  transform: none;
+  box-shadow: none;
+}
+
+.room-history-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  transition: border-color var(--t-fast), background-color var(--t-fast);
+}
+
+.room-history-card:hover {
+  border-color: var(--primary);
+  transform: none;
+  box-shadow: none;
+}
+
+/* ── 9. Quiz Screen, Question Card & Results Polish ────────────────────────── */
+.quiz-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-2);
+  backdrop-filter: none;
+}
+
+.quiz-action-strip {
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border-2);
+}
+
+.quiz-level-badge {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  border-radius: var(--r-xs);
+}
+
+.progress-bar-fill {
+  background: var(--primary);
+}
+
+.question-wrapper {
+  padding: var(--sp-6) var(--sp-4);
+}
+
+.option-btn {
+  border-radius: var(--r-md);
+  transition: border-color var(--t-fast), background-color var(--t-fast);
+}
+
+.score-card {
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+}
+
+.results-eliminated-banner {
+  text-shadow: none !important;
+  color: var(--danger) !important;
+}
+
+.win-title-glow {
+  text-shadow: none !important;
+}
+
+/* ── 10. Admin & Live Room Dashboards ──────────────────────────────────────── */
+.admin-header,
+.room-dashboard-header {
+  border-bottom: 1px solid var(--border-2);
+}
+
+.room-hero-card,
+.dashboard-table-card,
+.db2-security-panel,
+.stat-card {
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+}
+
+.admin-table th,
+.dashboard-table th,
+.db2-security-table th {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-soft);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.admin-table td,
+.dashboard-table td,
+.db2-security-table td {
+  border-bottom: 1px solid var(--border-2);
+}
+
+.admin-tab {
+  border-radius: var(--r-sm);
+}
+
+.admin-search,
+.admin-filter-select,
+.dashboard-search-input {
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+.filter-pill {
+  border-radius: var(--r-sm);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+/* ── 11. Lockout Banner (Calm, No Aggressive Pulse) ────────────────────────── */
+.lockout-countdown-banner {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  border-radius: var(--r-sm);
+  color: var(--danger);
+  font-size: 0.875rem;
+  animation: none;
+}
+
+/* ── 12. Dimension-Preserving Loading Skeletons ────────────────────────────── */
+@keyframes qf-shimmer {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.qf-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 25%,
+    var(--surface-3) 50%,
+    var(--surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: qf-shimmer 1.4s ease-in-out infinite;
+  border-radius: var(--r-sm);
+}
+
+.qf-skeleton-wrap {
+  width: 100%;
+  max-width: 640px;
+  margin: var(--sp-6) auto;
+  padding: 0 var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.qf-skeleton-card {
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  padding: var(--sp-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.qf-skeleton-line {
+  height: 14px;
+  width: 100%;
+}
+
+.qf-skeleton-line.short { width: 38%; height: 12px; }
+.qf-skeleton-line.title { width: 82%; height: 22px; }
+.qf-skeleton-option { height: 50px; width: 100%; border-radius: var(--r-md); }
+
+.qf-skeleton-dashboard {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-4) 0;
+}
+
+.qf-skeleton-hero {
+  height: 132px;
+  width: 100%;
+  border-radius: var(--r-lg);
+}
+
+.qf-skeleton-row {
+  height: 44px;
+  width: 100%;
+  border-radius: var(--r-sm);
+}
+
+/* ── 13. Responsive Guardrails (360px–1280px+) ─────────────────────────────── */
+@media (max-width: 480px) {
+  .entry-page {
+    padding: var(--sp-4) var(--sp-3) var(--sp-10);
+  }
+  .entry-card {
+    padding: var(--sp-6) var(--sp-4);
+    border-radius: var(--r-lg);
+  }
+  .entry-header-nav {
+    gap: var(--sp-2);
+  }
+  .entry-nav-group .nav-pill-btn,
+  .entry-nav-group .theme-switch-pill,
+  .entry-nav-group .guidance-pill {
+    font-size: 0.78rem;
+    padding: 0 var(--sp-2);
+  }
+  .room-dashboard-content {
+    padding: var(--sp-3);
+  }
+  .admin-page {
+    padding: var(--sp-4) var(--sp-3);
+  }
+}
+
+/* ── 14. Reduced Motion Support ────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .qf-skeleton {
+    animation: none;
+  }
+}
