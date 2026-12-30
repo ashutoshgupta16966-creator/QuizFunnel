@@ -247,28 +247,27 @@ function logSecurityEventToDb2(eventType, mobileOrUsername, ip) {
 
 /**
  * Check if a lockout key is currently locked.
- * Returns { locked: boolean, retryAfter: number }.
+ * Returns { locked: boolean, retryAfter: number, remainingSeconds: number }.
  */
 function checkLockout(key) {
-  if (!key) return { locked: false, retryAfter: 0 };
+  if (!key) return { locked: false, retryAfter: 0, remainingSeconds: 0 };
   const record = lockoutStore.get(key);
-  if (!record) return { locked: false, retryAfter: 0 };
+  if (!record) return { locked: false, retryAfter: 0, remainingSeconds: 0 };
 
   const now = Date.now();
   if (record.lockUntil && record.lockUntil > now) {
     const retryAfter = Math.ceil((record.lockUntil - now) / 1000);
-    return { locked: true, retryAfter };
+    return { locked: true, retryAfter, remainingSeconds: retryAfter };
   }
 
-  return { locked: false, retryAfter: 0 };
+  return { locked: false, retryAfter: 0, remainingSeconds: 0 };
 }
 
 /**
  * Record a failed attempt for key.
- * Locks after 3 wrong attempts for 15s.
- * If locked again within 10 minutes, locks for 30s (max 30s).
+ * Locks after 3 consecutive wrong attempts for 15 seconds.
  * Logs failed attempt and lockout to Db2 if enabled.
- * Returns { locked: boolean, retryAfter: number, attemptsRemaining: number }.
+ * Returns { locked: boolean, retryAfter: number, remainingSeconds: number, attemptsRemaining: number }.
  */
 function recordFailedAttempt(key, eventType, mobileOrUsername, ip) {
   const now = Date.now();
@@ -287,32 +286,97 @@ function recordFailedAttempt(key, eventType, mobileOrUsername, ip) {
       updatedAt: now,
     };
     lockoutStore.set(key, record);
-    return { locked: false, retryAfter: 0, attemptsRemaining: 2 };
+    return { locked: false, retryAfter: 0, remainingSeconds: 0, attemptsRemaining: 2 };
   }
 
   record.failedAttempts = (record.failedAttempts || 0) + 1;
   record.updatedAt = now;
 
   if (record.failedAttempts >= 3) {
-    // Check if locked again within 10 minutes of previous lockout
-    const isRelockedWithin10Min = record.lastLockoutAt > 0 && now - record.lastLockoutAt < 10 * 60 * 1000;
-    const lockDurationSec = isRelockedWithin10Min ? 30 : 15;
-
+    const lockDurationSec = 15; // Global captcha/auth lockout: 15 seconds after 3 consecutive failures
     record.lockUntil = now + lockDurationSec * 1000;
     record.lastLockoutAt = now;
-    record.failedAttempts = 0; // Reset counter for next cycle
+    record.failedAttempts = 0; // Reset counter for next cycle after lockout
 
     // Log lockout event to Db2
     logSecurityEventToDb2('LOCKOUT', cleanId, clientIp);
 
-    return { locked: true, retryAfter: lockDurationSec, attemptsRemaining: 0 };
+    return { locked: true, retryAfter: lockDurationSec, remainingSeconds: lockDurationSec, attemptsRemaining: 0 };
   }
 
   return {
     locked: false,
     retryAfter: 0,
+    remainingSeconds: 0,
     attemptsRemaining: Math.max(0, 3 - record.failedAttempts),
   };
+}
+
+/**
+ * Build a standardized 429 lockout response payload.
+ */
+function buildLockoutResponse(retryAfter) {
+  const remainingSeconds = Math.max(1, Number(retryAfter) || 15);
+  return {
+    success: false,
+    locked: true,
+    remainingSeconds,
+    retryAfter: remainingSeconds,
+    message: `Too many failed attempts. Please wait ${remainingSeconds} seconds.`,
+    error: `Too many failed attempts. Please wait ${remainingSeconds} seconds.`,
+  };
+}
+
+/**
+ * Resolve lockout identity: prefer explicit identifier (mobile/username/userId), fallback to IP.
+ */
+function resolveLockoutIdentity(req, identifier) {
+  const clean = String(identifier || '').trim();
+  if (clean) return clean;
+  const sessionId = req?.session?.userId || req?.user?.id || req?.user?._id;
+  if (sessionId) return String(sessionId);
+  return getClientIp(req);
+}
+
+/**
+ * Reusable captcha verification + lockout guard.
+ * - Checks lockout before verifying captcha.
+ * - On captcha failure: records failed attempt and may lock for 15s after 3 consecutive failures.
+ * - On captcha success: resets failed-attempt counter for the key.
+ *
+ * Returns: { ok: true } OR { ok: false, status, payload }
+ */
+function verifyCaptchaWithLockout({ req, captchaId, captchaAnswer, key, eventType = 'CAPTCHA_FAIL', identifier }) {
+  const resolvedId = resolveLockoutIdentity(req, identifier);
+  const lockoutKey = key || getLockoutKey(resolvedId, req);
+
+  const lockoutStatus = checkLockout(lockoutKey);
+  if (lockoutStatus.locked) {
+    return { ok: false, status: 429, payload: buildLockoutResponse(lockoutStatus.retryAfter), key: lockoutKey };
+  }
+
+  const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
+  if (!captchaResult.ok) {
+    const failResult = recordFailedAttempt(lockoutKey, eventType, resolvedId, req?.ip);
+    if (failResult.locked) {
+      return { ok: false, status: 429, payload: buildLockoutResponse(failResult.retryAfter), key: lockoutKey, captchaFailed: true };
+    }
+    return {
+      ok: false,
+      status: 400,
+      payload: {
+        success: false,
+        captchaFailed: true,
+        error: captchaResult.error,
+        attemptsRemaining: failResult.attemptsRemaining,
+      },
+      key: lockoutKey,
+    };
+  }
+
+  // Captcha passed: reset consecutive captcha-failure counter for this key.
+  resetLockout(lockoutKey);
+  return { ok: true, key: lockoutKey };
 }
 
 /**
@@ -368,6 +432,9 @@ module.exports = {
   checkLockout,
   recordFailedAttempt,
   resetLockout,
+  buildLockoutResponse,
+  resolveLockoutIdentity,
+  verifyCaptchaWithLockout,
   checkOtpRateLimit,
   recordOtpRequest,
   logSecurityEventToDb2,

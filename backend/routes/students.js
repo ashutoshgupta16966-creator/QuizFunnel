@@ -37,14 +37,35 @@ router.post('/register', async (req, res, next) => {
     );
 
     if (!isValidDupToken) {
+      const captchaLockKey = getLockoutKey('captcha:register:' + cleanRegMobile, req);
+      const captchaLock = checkLockout(captchaLockKey);
+      if (captchaLock.locked) {
+        return res.status(429).json({
+          success: false, locked: true, remainingSeconds: captchaLock.retryAfter, retryAfter: captchaLock.retryAfter,
+          captchaFailed: true,
+          message: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+          error: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+        });
+      }
       const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
       if (!captchaResult.ok) {
+        const fail = recordFailedAttempt(captchaLockKey, 'REGISTER_CAPTCHA_FAIL', cleanRegMobile, req.ip);
+        if (fail.locked) {
+          return res.status(429).json({
+            success: false, locked: true, remainingSeconds: fail.retryAfter, retryAfter: fail.retryAfter,
+            captchaFailed: true,
+            message: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+            error: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+          });
+        }
         return res.status(400).json({
           success: false,
           captchaFailed: true,
           error: captchaResult.error,
+          attemptsRemaining: fail.attemptsRemaining,
         });
       }
+      resetLockout(captchaLockKey);
     }
 
     if (!name || !mobile || !branch || !password) {
@@ -160,14 +181,35 @@ router.post('/verify-results-auth', async (req, res, next) => {
     );
 
     if (!hasValidAutoAuth) {
+      const captchaLockKey = getLockoutKey("captcha:results_auth:" + cleanMobile, req);
+      const captchaLock = checkLockout(captchaLockKey);
+      if (captchaLock.locked) {
+        return res.status(429).json({
+          success: false, locked: true, remainingSeconds: captchaLock.retryAfter, retryAfter: captchaLock.retryAfter,
+          captchaFailed: true,
+          message: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+          error: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+        });
+      }
       const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
       if (!captchaResult.ok) {
+        const fail = recordFailedAttempt(captchaLockKey, "RESULTS_AUTH_CAPTCHA_FAIL", cleanMobile, req.ip);
+        if (fail.locked) {
+          return res.status(429).json({
+            success: false, locked: true, remainingSeconds: fail.retryAfter, retryAfter: fail.retryAfter,
+            captchaFailed: true,
+            message: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+            error: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+          });
+        }
         return res.status(400).json({
           success: false,
           captchaFailed: true,
           error: captchaResult.error,
+          attemptsRemaining: fail.attemptsRemaining,
         });
       }
+      resetLockout(captchaLockKey);
     }
 
     let student = await Student.findOne({ $or: [{ mobile: cleanMobile }, { mobile }] });

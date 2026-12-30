@@ -4,6 +4,7 @@ import ThemeToggle from './ThemeToggle';
 import GuidanceDrawer, { GUIDES } from './GuidanceDrawer';
 import AntiCheatModal from './AntiCheatModal';
 import Captcha from './Captcha';
+import { useLockout } from '../utils/useLockout';
 import RequiredStar from './RequiredStar';
 import { checkDirectAnswerCorrectness } from '../utils/scoringHelper';
 import { useTabSwitchMonitor, MAX_TAB_SWITCH_ALLOWED } from '../utils/antiCheat';

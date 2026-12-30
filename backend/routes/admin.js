@@ -22,32 +22,65 @@ router.post('/login', async (req, res) => {
     const { username, password, captchaId, captchaAnswer } = req.body;
     const adminUser = String(username || 'admin').trim().toLowerCase();
     const lockoutKey = getLockoutKey(adminUser, req);
+    const captchaLockKey = getLockoutKey('captcha:admin_login:' + adminUser, req);
 
     const lockoutStatus = checkLockout(lockoutKey);
     if (lockoutStatus.locked) {
       return res.status(429).json({
         success: false,
-        error: `Too many attempts. Try again in ${lockoutStatus.retryAfter}s`,
+        locked: true,
+        remainingSeconds: lockoutStatus.retryAfter,
         retryAfter: lockoutStatus.retryAfter,
+        message: `Too many failed attempts. Please wait ${lockoutStatus.retryAfter} seconds.`,
+        error: `Too many failed attempts. Please wait ${lockoutStatus.retryAfter} seconds.`,
+      });
+    }
+    const captchaLock = checkLockout(captchaLockKey);
+    if (captchaLock.locked) {
+      return res.status(429).json({
+        success: false,
+        locked: true,
+        remainingSeconds: captchaLock.retryAfter,
+        retryAfter: captchaLock.retryAfter,
+        captchaFailed: true,
+        message: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+        error: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
       });
     }
 
     const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
     if (!captchaResult.ok) {
+      const fail = recordFailedAttempt(captchaLockKey, 'ADMIN_CAPTCHA_FAIL', adminUser, req.ip);
+      if (fail.locked) {
+        return res.status(429).json({
+          success: false,
+          locked: true,
+          remainingSeconds: fail.retryAfter,
+          retryAfter: fail.retryAfter,
+          captchaFailed: true,
+          message: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+          error: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+        });
+      }
       return res.status(400).json({
         success: false,
         captchaFailed: true,
         error: captchaResult.error,
+        attemptsRemaining: fail.attemptsRemaining,
       });
     }
+    resetLockout(captchaLockKey);
 
     if (!password || password.trim() !== process.env.ADMIN_PASSWORD) {
       const failResult = recordFailedAttempt(lockoutKey, 'ADMIN_LOGIN_FAIL', adminUser, req.ip);
       if (failResult.locked) {
         return res.status(429).json({
           success: false,
-          error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
+          locked: true,
+          remainingSeconds: failResult.retryAfter,
           retryAfter: failResult.retryAfter,
+          message: `Too many failed attempts. Please wait ${failResult.retryAfter} seconds.`,
+          error: `Too many failed attempts. Please wait ${failResult.retryAfter} seconds.`,
         });
       }
       return res.status(401).json({

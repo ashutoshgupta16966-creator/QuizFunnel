@@ -16,6 +16,8 @@ export default function Captcha({
   onClearError,
   refreshTrigger = 0,
   idPrefix = 'form',
+  isLocked = false,
+  retryAfter = 0,
 }) {
   const [svg, setSvg] = useState('');
   const [loading, setLoading] = useState(false);
@@ -41,6 +43,26 @@ export default function Captcha({
     fetchCaptcha();
   }, [fetchCaptcha, refreshTrigger]);
 
+  // When lockout ends, auto-refresh captcha so user gets a fresh one
+  useEffect(() => {
+    if (!isLocked && retryAfter === 0) {
+      // no-op: only refresh when transitioning from locked -> unlocked is handled by parent via refreshTrigger
+    }
+  }, [isLocked, retryAfter]);
+
+  // Auto-refresh captcha when lockout countdown reaches 0
+  const [wasLocked, setWasLocked] = useState(false);
+  useEffect(() => {
+    if (isLocked) {
+      setWasLocked(true);
+    } else if (wasLocked && !isLocked) {
+      setWasLocked(false);
+      fetchCaptcha();
+      onClearError?.();
+      setCaptchaAnswer('');
+    }
+  }, [isLocked, wasLocked, fetchCaptcha, onClearError, setCaptchaAnswer]);
+
   return (
     <div className="captcha-wrapper">
       <label className="form-label" htmlFor={`${idPrefix}-captcha-input`}>
@@ -64,8 +86,8 @@ export default function Captcha({
             onClearError?.();
             fetchCaptcha();
           }}
-          disabled={disabled || loading}
-          title="Refresh CAPTCHA"
+          disabled={disabled || loading || isLocked}
+          title={isLocked ? `Try again in ${retryAfter}s` : "Refresh CAPTCHA"}
           aria-label="Get new CAPTCHA"
         >
           <span className={`refresh-icon ${loading ? 'spinning' : ''}`} aria-hidden>
@@ -79,14 +101,14 @@ export default function Captcha({
           id={`${idPrefix}-captcha-input`}
           type="text"
           className={`form-input captcha-input ${error ? 'form-input-error' : ''}`}
-          placeholder="Enter 5 characters (case-sensitive)"
+          placeholder={isLocked ? `Locked - wait ${retryAfter}s` : "Enter 5 characters (case-sensitive)"}
           value={captchaAnswer}
           onChange={(e) => {
             setCaptchaAnswer(e.target.value);
             onClearError?.();
           }}
           maxLength={6}
-          disabled={disabled}
+          disabled={disabled || isLocked}
           autoComplete="off"
           autoCapitalize="none"
           autoCorrect="off"

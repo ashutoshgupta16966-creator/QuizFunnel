@@ -571,8 +571,11 @@ router.post('/verify', async (req, res, next) => {
     if (verifyLockoutStatus.locked) {
       return res.status(429).json({
         success: false,
-        error: `Too many attempts. Try again in ${verifyLockoutStatus.retryAfter}s`,
+        locked: true,
+        remainingSeconds: verifyLockoutStatus.retryAfter,
         retryAfter: verifyLockoutStatus.retryAfter,
+        message: `Too many failed attempts. Please wait ${verifyLockoutStatus.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${verifyLockoutStatus.retryAfter}s`,
       });
     }
 
@@ -580,10 +583,13 @@ router.post('/verify', async (req, res, next) => {
       const failResult = recordFailedAttempt(verifyLockoutKey, 'ROOM_PASSWORD_FAIL', idKey, req.ip);
       if (failResult.locked) {
         return res.status(429).json({
-          success: false,
-          error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
-          retryAfter: failResult.retryAfter,
-        });
+        success: false,
+        locked: true,
+        remainingSeconds: failResult.retryAfter,
+        retryAfter: failResult.retryAfter,
+        message: `Too many failed attempts. Please wait ${failResult.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
+      });
       }
       return res.status(401).json({ success: false, error: 'Incorrect Room Password.' });
     }
@@ -639,8 +645,11 @@ router.post('/join', async (req, res, next) => {
     if (lockoutStatus.locked) {
       return res.status(429).json({
         success: false,
-        error: `Too many attempts. Try again in ${lockoutStatus.retryAfter}s`,
+        locked: true,
+        remainingSeconds: lockoutStatus.retryAfter,
         retryAfter: lockoutStatus.retryAfter,
+        message: `Too many failed attempts. Please wait ${lockoutStatus.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${lockoutStatus.retryAfter}s`,
       });
     }
 
@@ -651,14 +660,41 @@ router.post('/join', async (req, res, next) => {
     );
 
     if (!isValidReattemptToken) {
+      const captchaLockKey = getLockoutKey('captcha:room_join:' + cleanMobile, req);
+      const captchaLock = checkLockout(captchaLockKey);
+      if (captchaLock.locked) {
+        return res.status(429).json({
+          success: false,
+          locked: true,
+          remainingSeconds: captchaLock.retryAfter,
+          retryAfter: captchaLock.retryAfter,
+          captchaFailed: true,
+          message: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+          error: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+        });
+      }
       const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
       if (!captchaResult.ok) {
+        const fail = recordFailedAttempt(captchaLockKey, 'ROOM_JOIN_CAPTCHA_FAIL', cleanMobile, req.ip);
+        if (fail.locked) {
+          return res.status(429).json({
+            success: false,
+            locked: true,
+            remainingSeconds: fail.retryAfter,
+            retryAfter: fail.retryAfter,
+            captchaFailed: true,
+            message: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+            error: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+          });
+        }
         return res.status(400).json({
           success: false,
           captchaFailed: true,
           error: captchaResult.error,
+          attemptsRemaining: fail.attemptsRemaining,
         });
       }
+      resetLockout(captchaLockKey);
     }
 
     const room = await Room.findOne({ roomCode: normalizedCode });
@@ -672,10 +708,13 @@ router.post('/join', async (req, res, next) => {
       const failResult = recordFailedAttempt(lockoutKey, 'ROOM_PASSWORD_FAIL', cleanMobile, req.ip);
       if (failResult.locked) {
         return res.status(429).json({
-          success: false,
-          error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
-          retryAfter: failResult.retryAfter,
-        });
+        success: false,
+        locked: true,
+        remainingSeconds: failResult.retryAfter,
+        retryAfter: failResult.retryAfter,
+        message: `Too many failed attempts. Please wait ${failResult.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
+      });
       }
       return res.status(401).json({ success: false, error: 'Incorrect Room Password.' });
     }
@@ -701,10 +740,13 @@ router.post('/join', async (req, res, next) => {
         const pinFail = recordFailedAttempt(lockoutKey, 'ROOM_PIN_FAIL', cleanMobile, req.ip);
         if (pinFail.locked) {
           return res.status(429).json({
-            success: false,
-            error: `Too many attempts. Try again in ${pinFail.retryAfter}s`,
-            retryAfter: pinFail.retryAfter,
-          });
+        success: false,
+        locked: true,
+        remainingSeconds: pinFail.retryAfter,
+        retryAfter: pinFail.retryAfter,
+        message: `Too many failed attempts. Please wait ${pinFail.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${pinFail.retryAfter}s`,
+      });
         }
         return res.status(401).json({
           success: false,
@@ -946,8 +988,11 @@ router.post('/admin/rejoin', async (req, res, next) => {
     if (rejoinLockoutStatus.locked) {
       return res.status(429).json({
         success: false,
-        error: `Too many attempts. Try again in ${rejoinLockoutStatus.retryAfter}s`,
+        locked: true,
+        remainingSeconds: rejoinLockoutStatus.retryAfter,
         retryAfter: rejoinLockoutStatus.retryAfter,
+        message: `Too many failed attempts. Please wait ${rejoinLockoutStatus.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${rejoinLockoutStatus.retryAfter}s`,
       });
     }
 
@@ -956,10 +1001,13 @@ router.post('/admin/rejoin', async (req, res, next) => {
       const failResult = recordFailedAttempt(rejoinLockoutKey, 'ROOM_PASSWORD_FAIL', cleanPhone, req.ip);
       if (failResult.locked) {
         return res.status(429).json({
-          success: false,
-          error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
-          retryAfter: failResult.retryAfter,
-        });
+        success: false,
+        locked: true,
+        remainingSeconds: failResult.retryAfter,
+        retryAfter: failResult.retryAfter,
+        message: `Too many failed attempts. Please wait ${failResult.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
+      });
       }
       return res.status(401).json({ success: false, error: 'Incorrect Room Password.' });
     }
@@ -1004,8 +1052,11 @@ const handleMyRoomsAccess = async (req, res, next) => {
     if (lockoutStatus.locked) {
       return res.status(429).json({
         success: false,
-        error: `Too many attempts. Try again in ${lockoutStatus.retryAfter}s`,
+        locked: true,
+        remainingSeconds: lockoutStatus.retryAfter,
         retryAfter: lockoutStatus.retryAfter,
+        message: `Too many failed attempts. Please wait ${lockoutStatus.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${lockoutStatus.retryAfter}s`,
       });
     }
 
@@ -1015,14 +1066,41 @@ const handleMyRoomsAccess = async (req, res, next) => {
     );
 
     if (!hasValidContinuation) {
+      const captchaLockKey = getLockoutKey('captcha:my_rooms:' + cleanPhone, req);
+      const captchaLock = checkLockout(captchaLockKey);
+      if (captchaLock.locked) {
+        return res.status(429).json({
+          success: false,
+          locked: true,
+          remainingSeconds: captchaLock.retryAfter,
+          retryAfter: captchaLock.retryAfter,
+          captchaFailed: true,
+          message: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+          error: `Too many failed attempts. Please wait ${captchaLock.retryAfter} seconds.`,
+        });
+      }
       const captchaResult = verifyCaptcha(captchaId, captchaAnswer);
       if (!captchaResult.ok) {
+        const fail = recordFailedAttempt(captchaLockKey, 'MY_ROOMS_CAPTCHA_FAIL', cleanPhone, req.ip);
+        if (fail.locked) {
+          return res.status(429).json({
+            success: false,
+            locked: true,
+            remainingSeconds: fail.retryAfter,
+            retryAfter: fail.retryAfter,
+            captchaFailed: true,
+            message: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+            error: `Too many failed attempts. Please wait ${fail.retryAfter} seconds.`,
+          });
+        }
         return res.status(400).json({
           success: false,
           captchaFailed: true,
           error: captchaResult.error,
+          attemptsRemaining: fail.attemptsRemaining,
         });
       }
+      resetLockout(captchaLockKey);
     }
 
     if (!adminPhone?.trim()) {
@@ -1063,10 +1141,13 @@ const handleMyRoomsAccess = async (req, res, next) => {
         const failResult = recordFailedAttempt(myRoomsLockoutKey, 'MY_ROOMS_AUTH_FAIL', cleanPhone, req.ip);
         if (failResult.locked) {
           return res.status(429).json({
-            success: false,
-            error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
-            retryAfter: failResult.retryAfter,
-          });
+        success: false,
+        locked: true,
+        remainingSeconds: failResult.retryAfter,
+        retryAfter: failResult.retryAfter,
+        message: `Too many failed attempts. Please wait ${failResult.retryAfter} seconds.`,
+        error: `Too many attempts. Try again in ${failResult.retryAfter}s`,
+      });
         }
         return res.status(401).json({
           success: false,
